@@ -186,7 +186,7 @@ def _fallback_agent(company: str, mode: str = "investor", max_steps: int = 4) ->
         query = f"{company} {words}"
         yield {"type": "log", "step": step, "action": "search", "message": f"GaranAI検索: 『{query}』"}
         arts = search_garanai(query, limit=4)
-        yield {"type": "log", "step": step, "action": "fetch", "message": f"{len(arts)}件取得"}
+        known_before = len(source_list)
         points = []
         for a in arts:
             key = (a["provider"], a["title"], a["published_at"])
@@ -198,6 +198,8 @@ def _fallback_agent(company: str, mode: str = "investor", max_steps: int = 4) ->
                                     "title": a["title"], "published_at": a["published_at"]})
             ref = sources[key]
             points.append({"title": a["title"][:30], "detail": f"{a['chunk'][:80]} [{ref}]", "refs": [ref]})
+        yield {"type": "log", "step": step, "action": "fetch", "message": f"{len(arts)}件取得",
+               "new_refs": [s["ref_id"] for s in source_list[known_before:]], "total_refs": len(source_list)}
         buckets.append(points)
 
     yield {"type": "log", "step": 3, "action": "synthesize", "message": "結果を統合中（簡易モード）"}

@@ -226,6 +226,16 @@ class TestRunCompanyAgent(unittest.TestCase):
         self.assertGreaterEqual(len(logs), 5)
         self.assertEqual(len(results), 1)
 
+        # 画面(web/static/app.js)が読む log イベントの形: action と message は必ずある
+        for log in logs:
+            self.assertIn(log["action"], {"think", "search", "fetch", "synthesize"})
+            self.assertIsInstance(log["message"], str)
+        # fetch には新しく付いた ref_id と累計が付き、最後の累計は sources の数と一致する
+        fetches = [e for e in logs if e["action"] == "fetch"]
+        new_refs = [r for e in fetches for r in e["new_refs"]]
+        self.assertEqual(new_refs, [s["ref_id"] for s in results[0]["sources"]])
+        self.assertEqual(fetches[-1]["total_refs"], len(results[0]["sources"]))
+
         result = results[0]
         self.assertEqual(result["mode"], "investor")
         self.assertEqual(result["company"], "ソフトバンク")

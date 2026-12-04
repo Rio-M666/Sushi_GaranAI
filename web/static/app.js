@@ -126,9 +126,9 @@
       let ev;
       try { ev = JSON.parse(e.data); } catch { return; }
       if (ev.type === 'log') {
-        addTrace(ev.action, ev.message);
+        addTrace(ev);
       } else if (ev.type === 'error') {
-        addTrace('error', 'エラーが起きたため、取得できた分でまとめます');
+        addTrace({ action: 'error', message: 'エラーが起きたため、取得できた分でまとめます' });
       } else if (ev.type === 'result') {
         finished = true;
         closeStream();
@@ -173,18 +173,21 @@
     $('trace-meta').textContent = `${elapsed()}   出典 ${trace.total}件`;
   }
 
-  function addTrace(action, message) {
+  // ev は /analyze の log イベント: { action, message, new_refs?, total_refs? }
+  function addTrace(ev) {
     finishTyping();
+    const { action } = ev;
     const logs = $('logs');
     logs.querySelectorAll('li.now').forEach((li) => li.classList.remove('now'));
     const li = el('li', 'rise now');
     const body = el('span', 'm');
     li.append(el('span', 't', elapsed()), el('span', 'a', ACTION_NAMES[action] || String(action || '')), body);
     logs.append(li);
-    describeTrace(body, action, String(message || ''));
+    describeTrace(body, ev, String(ev.message || ''));
   }
 
-  function describeTrace(body, action, msg) {
+  function describeTrace(body, ev, msg) {
+    const { action } = ev;
     let m;
     // 「GaranAI検索: 『トヨタ 決算』（2026-01-01以降）」→ search_garanai("トヨタ 決算") を打ち込むように表示
     if (action === 'search' && (m = msg.match(/『(.+?)』(.*)$/))) {
@@ -195,21 +198,22 @@
       typeInto(code, `search_garanai("${m[1]}")`);
       return;
     }
-    // 「『…』から 4件取得（新規出典 2件 / 累計 6件）」→ 4件  出典 5 6（ref_id は 1 から順に振られる）
-    if (action === 'fetch' && (m = msg.match(/(\d+)件取得.*?累計\s*(\d+)件/))) {
-      const total = Number(m[2]);
-      const from = trace.total + 1;
-      body.append(el('span', '', `${m[1]}件`));
-      if (total >= from) {
+    // 取得: 件数と、新しく付いた出典番号（サーバーが送る実際の ref_id）を出す。文面から番号は推測しない
+    if (action === 'fetch' && Array.isArray(ev.new_refs)) {
+      m = msg.match(/(\d+)件取得/);
+      if (m) body.append(el('span', '', `${m[1]}件`));
+      const ids = ev.new_refs.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+      if (ids.length) {
         const refs = el('span', 'refs', '出典');
-        for (let n = from; n <= total; n += 1) {
+        ids.forEach((n, i) => {
           const num = el('span', 'n rise', String(n));
-          num.style.animationDelay = `${((n - from) * 0.12).toFixed(2)}s`;
+          num.style.animationDelay = `${(i * 0.12).toFixed(2)}s`;
           refs.append(num);
-        }
+        });
         body.append(refs);
       }
-      trace.total = Math.max(trace.total, total);
+      const total = Number(ev.total_refs);
+      trace.total = Number.isFinite(total) ? Math.max(trace.total, total) : trace.total + ids.length;
       updateTraceMeta();
       return;
     }
