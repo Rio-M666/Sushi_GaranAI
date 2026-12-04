@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from garanai_client import _config, search_garanai  # search_garanai は簡易エージェント(モック)用
+from garanai_client import _config, int_env, make_search_fn
 from schemas import MODE_LABELS, MODES, empty_result
 
 logger = logging.getLogger("api")
@@ -146,6 +146,17 @@ def analyze(
     )
 
 
+# モードごとの検索期間(日数)。None は期間を絞らない。
+# 投資家: 古い決算記事が関連度上位に来るのを防ぎ、直近の材料に集中する。
+# 就活生: 企業の歴史や長期の取り組みも見たいので全期間。
+SEARCH_WINDOW_DAYS: dict[str, int | None] = {"investor": 365, "student": None}
+
+# エージェントの検索ステップ数の上限(agent.py の既定は 4)。
+# LLM 呼び出しは 1 ステップごとに順番に行われるため、減らすほど応答が速くなる。
+# 2 あれば「追い風」と「向かい風」を 1 回ずつ検索できる。AGENT_MAX_STEPS で変更可(1〜4 に丸める)。
+AGENT_MAX_STEPS = int_env("AGENT_MAX_STEPS", 2, lo=1, hi=4)
+
+
 def _sse(company: str, mode: str) -> Iterator[str]:
     got_result = False
     if run_company_agent is None and not _config()["use_mock"]:
@@ -153,8 +164,9 @@ def _sse(company: str, mode: str) -> Iterator[str]:
         yield f"data: {json.dumps(empty_result(company, mode, 'agent.py が未接続です（本番データでは簡易モードを使用しません）。'), ensure_ascii=False)}\n\n"
         return
     agent = run_company_agent or _fallback_agent
+    search_fn = make_search_fn(SEARCH_WINDOW_DAYS.get(mode))
     try:
-        for event in agent(company, mode):
+        for event in agent(company, mode, max_steps=AGENT_MAX_STEPS, search_fn=search_fn):
             if event.get("type") == "result":
                 got_result = True
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
@@ -177,15 +189,20 @@ _FALLBACK_QUERIES = {
 }
 
 
-def _fallback_agent(company: str, mode: str = "investor", max_steps: int = 4) -> Iterator[dict]:
+def _fallback_agent(
+    company: str, mode: str = "investor", max_steps: int | None = None, *, search_fn: Callable[..., list[dict]] | None = None
+) -> Iterator[dict]:
+    max_steps = max_steps if max_steps is not None else AGENT_MAX_STEPS
+    search = search_fn or make_search_fn(None)
     sources: dict[tuple[str, str, str], int] = {}
     source_list: list[dict] = []
     buckets: list[list[dict]] = []
 
-    for step, words in enumerate(_FALLBACK_QUERIES[mode], 1):
+    # max_steps を超える検索はしない(既定 2 なら「追い風」と「向かい風」を 1 回ずつ)
+    for step, words in enumerate(_FALLBACK_QUERIES[mode][: max(1, max_steps)], 1):
         query = f"{company} {words}"
         yield {"type": "log", "step": step, "action": "search", "message": f"GaranAI検索: 『{query}』"}
-        arts = search_garanai(query, limit=4)
+        arts = search(query, limit=4)
         known_before = len(source_list)
         points = []
         for a in arts:
@@ -202,12 +219,13 @@ def _fallback_agent(company: str, mode: str = "investor", max_steps: int = 4) ->
                "new_refs": [s["ref_id"] for s in source_list[known_before:]], "total_refs": len(source_list)}
         buckets.append(points)
 
-    yield {"type": "log", "step": 3, "action": "synthesize", "message": "結果を統合中（簡易モード）"}
+    yield {"type": "log", "step": len(buckets) + 1, "action": "synthesize", "message": "結果を統合中（簡易モード）"}
     if not source_list:
         yield empty_result(company, mode, "該当する報道データが見つかりませんでした。")
         return
 
-    pos, neg = buckets[0][:3], buckets[1][:3]
+    pos = buckets[0][:3]
+    neg = buckets[1][:3] if len(buckets) > 1 else []
     q = "注目ポイント" if mode == "investor" else "逆質問"
     yield {
         "type": "result",
