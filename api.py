@@ -6,7 +6,6 @@
 エンドポイント:
     GET /health                              動作モード確認
     GET /presets                             デモ用プリセット企業 + モード別表示ラベル
-    GET /search?q=...&date_from=&limit=5     GaranAI 検索の生確認(デバッグ用)
     GET /analyze?company=トヨタ&mode=investor  エージェント実行(SSE)
 
 /analyze の SSE は agent.run_company_agent の yield をそのまま 1 イベント = 1 行の
@@ -15,8 +14,13 @@
     const es = new EventSource(`/analyze?company=${c}&mode=${m}`);
     es.onmessage = (e) => { const ev = JSON.parse(e.data); ... if (ev.type === "result") es.close(); };
 
-agent.py(Backend A)がまだ無い/import できない間は、モック記事から結果を組み立てる
-簡易エージェントで代用する(UI 開発を止めないため)。
+agent.py(Backend A)がまだ無い/import できない間は、USE_MOCK=true のときだけ
+モック記事から結果を組み立てる簡易エージェントで代用する(UI 開発を止めないため)。
+
+GaranAI 利用ルールへの対応:
+- 検索結果(記事本文)をそのまま返すエンドポイントは置かない(二次利用の禁止)。
+- 簡易エージェントは記事を並べるだけなので、本物のデータ(USE_MOCK=false)では動かさない。
+- 記事や結果をキャッシュ・保存しない(Cache-Control: no-store)。
 """
 from __future__ import annotations
 
@@ -29,7 +33,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
-from garanai_client import _config, search_garanai
+from garanai_client import _config, search_garanai  # search_garanai は簡易エージェント(モック)用
 from schemas import MODE_LABELS, MODES, empty_result
 
 logger = logging.getLogger("api")
@@ -64,16 +68,6 @@ def presets() -> dict[str, Any]:
     return {"companies": DEMO_COMPANIES, "labels": MODE_LABELS}
 
 
-@app.get("/search")
-def search(
-    q: str = Query(..., min_length=1),
-    date_from: str | None = None,
-    limit: int = Query(5, ge=1, le=20),
-) -> dict[str, Any]:
-    results = search_garanai(q, date_from, limit)
-    return {"query": q, "count": len(results), "results": results}
-
-
 @app.get("/analyze")
 def analyze(
     company: str = Query(..., min_length=1, max_length=100),
@@ -84,13 +78,17 @@ def analyze(
     return StreamingResponse(
         _sse(company.strip(), mode),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
     )
 
 
 def _sse(company: str, mode: str) -> Iterator[str]:
-    agent = run_company_agent or _fallback_agent
     got_result = False
+    if run_company_agent is None and not _config()["use_mock"]:
+        # 本物の記事を加工せず並べることになるため、簡易エージェントは使わない
+        yield f"data: {json.dumps(empty_result(company, mode, 'agent.py が未接続です（本番データでは簡易モードを使用しません）。'), ensure_ascii=False)}\n\n"
+        return
+    agent = run_company_agent or _fallback_agent
     try:
         for event in agent(company, mode):
             if event.get("type") == "result":
@@ -106,6 +104,7 @@ def _sse(company: str, mode: str) -> Iterator[str]:
 
 # ---------------------------------------------------------------------------
 # agent.py 完成までの代用エージェント(LLM 不使用・検索結果を並べるだけ)
+# ※ USE_MOCK=true(架空の記事)のときだけ使う。本物の GaranAI データには使わない。
 # ---------------------------------------------------------------------------
 
 _FALLBACK_QUERIES = {
