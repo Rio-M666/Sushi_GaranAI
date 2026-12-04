@@ -1,0 +1,26 @@
+{
+  "about": "テレビ番組の出典（配信元が「TVメタデータ」で、GaranAI から URL が届かないもの）を、番組の公式ページへつなぐ対応表。aliases は出典の見出しに入る番組名（空白・全角半角・大文字小文字の違いは無視して完全一致で比べる）。url は公式ページを確認したものだけを入れ、checked に確認した日を書く。",
+  "programs": [
+    {
+      "name": "WBS（ワールドビジネスサテライト）",
+      "aliases": ["ワールドビジネスサテライト", "WBS", "WBSワールドビジネスサテライト"],
+      "url": "https://www.tv-tokyo.co.jp/wbs/",
+      "label": "番組の公式サイト",
+      "checked": "2026-12-04"
+    },
+    {
+      "name": "Nスタ",
+      "aliases": ["Nスタ"],
+      "url": "http://www.tbs.co.jp/n-st/",
+      "label": "番組の公式サイト",
+      "checked": "2026-12-04"
+    },
+    {
+      "name": "TBS NEWS DIG",
+      "aliases": ["TBSNEWS", "TBS NEWS DIG"],
+      "url": "https://newsdig.tbs.co.jp/",
+      "label": "TBSのニュースサイト",
+      "checked": "2026-12-04"
+    }
+  ]
+}

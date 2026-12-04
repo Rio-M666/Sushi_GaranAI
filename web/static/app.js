@@ -323,10 +323,39 @@
     return a;
   }
 
+  // テレビ番組の出典は GaranAI から URL が届かないので、番組名から公式ページへつなぐ（web/static/tv-programs.json）
+  const TV_PROVIDER = 'tvメタデータ';
+  const tvPrograms = new Map(); // 正規化した番組名 → { name, url, label }
+  const normalizeName = (text) => String(text || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+
+  function loadTvPrograms() {
+    fetch('/static/tv-programs.json')
+      .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+      .then((data) => {
+        for (const p of Array.isArray(data.programs) ? data.programs : []) {
+          if (!safeUrl(p.url)) continue;
+          for (const alias of Array.isArray(p.aliases) ? p.aliases : []) tvPrograms.set(normalizeName(alias), p);
+        }
+      })
+      .catch(() => {}); // 読めなくても、リンクが出ないだけ
+  }
+
+  function tvProgramLink(s, title) {
+    if (normalizeName(s.provider) !== TV_PROVIDER) return null; // 新聞などの見出しに番組名が入っていても使わない
+    const p = tvPrograms.get(normalizeName(title));
+    const url = p && safeUrl(p.url);
+    if (!url) return null;
+    const label = String(p.label || '番組の公式サイト');
+    return externalLink(url, label, `${p.name}の${label}を開く`);
+  }
+
   function sourceTitle(s) {
     const title = String(s.title || '');
     const url = safeUrl(s.url);
-    if (!url) return [document.createTextNode(title)];
+    if (!url) {
+      const tv = tvProgramLink(s, title);
+      return tv ? [document.createTextNode(title), el('br'), tv] : [document.createTextNode(title)];
+    }
     const isSiteTop = (url.pathname === '/' || url.pathname === '') && !url.search;
     if (!isSiteTop) return [externalLink(url, title, `記事「${title}」を開く`)];
     return [document.createTextNode(title), el('br'), externalLink(url, '配信元のサイト', `${s.provider || '配信元'}のサイトを開く`)];
@@ -609,6 +638,7 @@
   setReading({});
   setMode('investor');
   syncInput();
+  loadTvPrograms();
   fetch('/presets')
     .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
     .then((p) => {

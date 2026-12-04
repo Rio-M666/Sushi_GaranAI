@@ -166,6 +166,35 @@ class SourceLinksTest(unittest.TestCase):
         self.assertNotIn("a.href = s.url", js)
 
 
+class TvProgramsTest(unittest.TestCase):
+    """テレビ番組の出典 → 番組の公式ページの対応表（web/static/tv-programs.json）."""
+
+    def test_table_is_valid(self) -> None:
+        import json
+        import unicodedata
+        from urllib.parse import urlparse
+
+        data = json.loads((WEB_DIR / "static" / "tv-programs.json").read_text(encoding="utf-8"))
+        seen: set[str] = set()
+        for p in data["programs"]:
+            with self.subTest(program=p.get("name")):
+                url = urlparse(p["url"])
+                self.assertIn(url.scheme, ("http", "https"))
+                self.assertTrue(url.netloc)
+                self.assertRegex(p["checked"], r"^\d{4}-\d{2}-\d{2}$")  # 確認した日
+                self.assertTrue(p["label"])
+                for alias in p["aliases"]:
+                    key = "".join(unicodedata.normalize("NFKC", alias).split()).lower()
+                    self.assertNotIn(key, seen, f"番組名が重複: {alias}")
+                    seen.add(key)
+
+    def test_table_is_served_and_used_only_for_tv_sources(self) -> None:
+        res = TestClient(api.app).get("/static/tv-programs.json")
+        self.assertEqual(res.status_code, 200)
+        js = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("normalizeName(s.provider) !== TV_PROVIDER", js)
+
+
 class ModeLabelsTest(unittest.TestCase):
     """画面が /presets から読む見出しの形が変わっていないこと."""
 
