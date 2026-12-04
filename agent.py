@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
@@ -22,6 +23,8 @@ DEFAULT_LLM_MODEL = "gpt-4o-mini"
 DEFAULT_MAX_CHUNK_CHARS = 1200
 MAX_LIMIT_PER_SEARCH = 10
 MIN_REQUIRED_SEARCHES = 2
+# 1 回の応答で両面を検索し、出典がこの件数以上集まったら、次の検索判断を省いてまとめへ進む
+EARLY_SYNTHESIS_MIN_SOURCES = 4
 
 SearchFn = Callable[..., list[dict[str, Any]]]
 CompletionFn = Callable[..., Any]
@@ -685,20 +688,18 @@ def run_company_agent(
                 }
             )
 
+            # 1) 引数を解釈し、検索ログを先に出す
+            planned: list[dict[str, Any]] = []
             for tc in tool_calls:
                 tc_id = tc["id"]
                 fn_name = tc["function"]["name"]
                 fn_args = _parse_tool_arguments(tc["function"]["arguments"])
 
                 if fn_name != "search_garanai":
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tc_id,
-                            "name": fn_name,
-                            "content": f"エラー: 未知のツール '{fn_name}' です。利用可能なツールは 'search_garanai' のみです。",
-                        }
-                    )
+                    planned.append({"id": tc_id, "error": (
+                        fn_name,
+                        f"エラー: 未知のツール '{fn_name}' です。利用可能なツールは 'search_garanai' のみです。",
+                    )})
                     continue
 
                 query = str(fn_args.get("query") or "").strip() or target_company
@@ -719,30 +720,49 @@ def run_company_agent(
                     "action": "search",
                     "message": search_msg,
                 }
-
                 executed_queries.append(query)
+                planned.append({"id": tc_id, "query": query, "date_from": date_from, "limit": limit})
 
+            # 2) 同じステップの検索は並列に実行する（追い風・向かい風の同時検索を速くする）
+            searches = [p for p in planned if "query" in p]
+
+            def _run_search(p: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, Exception | None]:
                 try:
-                    raw_articles = resolved_search(
-                        query=query,
-                        date_from=date_from,
-                        limit=limit,
-                    )
-                    if not isinstance(raw_articles, list):
-                        raw_articles = []
-                except Exception as exc:
+                    found = resolved_search(query=p["query"], date_from=p["date_from"], limit=p["limit"])
+                    return (found if isinstance(found, list) else []), None
+                except Exception as exc:  # noqa: BLE001
+                    return None, exc
+
+            if len(searches) > 1:
+                with ThreadPoolExecutor(max_workers=min(4, len(searches))) as pool:
+                    outcomes = list(pool.map(_run_search, searches))
+            else:
+                outcomes = [_run_search(p) for p in searches]
+            outcome_by_id = {p["id"]: o for p, o in zip(searches, outcomes)}
+
+            # 3) 結果は呼び出し順に採番・記録する（出典番号の順序を安定させる）
+            for p in planned:
+                tc_id = p["id"]
+                if "error" in p:
+                    fn_name, err_msg = p["error"]
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "name": fn_name, "content": err_msg})
+                    continue
+
+                query = p["query"]
+                raw_articles, search_exc = outcome_by_id[tc_id]
+                if search_exc is not None or raw_articles is None:
                     yield {
                         "type": "log",
                         "step": step,
                         "action": "fetch",
-                        "message": f"検索エラー（『{query}』）: {exc}",
+                        "message": f"検索エラー（『{query}』）: {search_exc}",
                     }
                     messages.append(
                         {
                             "role": "tool",
                             "tool_call_id": tc_id,
                             "name": "search_garanai",
-                            "content": f"検索中にエラーが発生しました: {exc}",
+                            "content": f"検索中にエラーが発生しました: {search_exc}",
                         }
                     )
                     continue
@@ -770,6 +790,16 @@ def run_company_agent(
                         "content": formatted_tool_output,
                     }
                 )
+
+            # 4) 1回の応答で両面の検索が済み、記事も十分なら、次の検索判断を省いて統合へ進む
+            if len(searches) >= MIN_REQUIRED_SEARCHES and registry.count >= EARLY_SYNTHESIS_MIN_SOURCES:
+                yield {
+                    "type": "log",
+                    "step": step,
+                    "action": "think",
+                    "message": "追い風・向かい風の両面で記事が揃ったため、分析のまとめに進みます。",
+                }
+                break
             continue
 
         # tool_calls なし: LLM が検索終了を判断した場合
