@@ -6,6 +6,7 @@
 
 エンドポイント:
     GET /                                    Web 画面(web/index.html)
+    GET /static/...                          Web 画面の CSS / JS(web/static/)
     GET /health                              動作モード確認
     GET /presets                             デモ用プリセット企業 + モード別表示ラベル
     GET /analyze?company=トヨタ&mode=investor  エージェント実行(SSE)
@@ -35,6 +36,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from garanai_client import _config, search_garanai  # search_garanai は簡易エージェント(モック)用
 from schemas import MODE_LABELS, MODES, empty_result
@@ -59,12 +61,53 @@ app.add_middleware(
 )
 
 
+# ---------------------------------------------------------------------------
+# Web 画面(web/index.html + web/static/app.js + web/static/style.css)
+# ---------------------------------------------------------------------------
+
 WEB_DIR = Path(__file__).resolve().parent / "web"
+# web/ を同梱し忘れたときに、リクエスト時の 500 ではなく起動時に気づけるようにする
+if not (WEB_DIR / "index.html").is_file():
+    raise RuntimeError(f"Web 画面が見つかりません: {WEB_DIR / 'index.html'}(api.py と web/ を一緒に配置してください)")
+
+# LLM の出力は app.js で textContent として描画する。そのうえで CSP によって
+# インライン/外部スクリプトを禁止し、万一 HTML が混入しても実行されないようにする。
+WEB_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' https://fonts.googleapis.com; "
+    "font-src https://fonts.gstatic.com; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'none'; "
+    "form-action 'none'; "
+    "frame-ancestors 'none'"
+)
+WEB_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Content-Security-Policy": WEB_CSP,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+class _WebStatic(StaticFiles):
+    """web/static/ の CSS / JS を返す。HTML と同じく nosniff と no-cache を付ける."""
+
+    async def get_response(self, path, scope):  # type: ignore[no-untyped-def]
+        response = await super().get_response(path, scope)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 @app.get("/", include_in_schema=False)
 def index() -> FileResponse:
-    return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+    return FileResponse(WEB_DIR / "index.html", media_type="text/html; charset=utf-8", headers=WEB_HEADERS)
+
+
+app.mount("/static", _WebStatic(directory=WEB_DIR / "static"), name="static")
 
 
 @app.get("/health")
