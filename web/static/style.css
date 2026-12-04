@@ -95,11 +95,18 @@ h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--accent); }
 .block { margin-top: 64px; }
 .block.first { margin-top: 44px; }
 .summary { margin: 10px 0 0; font-size: 17px; line-height: 1.85; font-weight: 500; overflow-wrap: anywhere; }
-.points { list-style: none; margin: 18px 0 0; padding: 0; display: flex; flex-direction: column; gap: 28px; }
-.points li { display: flex; gap: 14px; }
-.points .no { min-width: 16px; font-family: var(--display); font-size: 18px; line-height: 1.45; color: var(--accent); }
-.points .title { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
-.points .detail { margin: 6px 0 0; font-size: 14px; line-height: 1.75; color: var(--body); overflow-wrap: anywhere; }
+.points { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.points li { display: flex; gap: 14px; align-items: flex-start; }
+.points .no { min-width: 16px; padding-top: 9px; font-family: var(--display); font-size: 18px; line-height: 1.45; color: var(--accent); }
+.points .body { flex: 1; min-width: 0; }
+.points .toggle { display: flex; align-items: flex-start; gap: 12px; width: 100%; min-height: 44px; padding: 9px 0; }
+.points .title, .points .plain { flex: 1; margin: 0; font-size: 17px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
+.points .plain { padding: 9px 0; }
+.points .chev { flex: none; margin-top: 7px; color: var(--muted); transition: transform .2s, color .2s; }
+.points .toggle[aria-expanded="true"] .chev { transform: rotate(180deg); color: var(--accent); }
+@media (hover: hover) { .points .toggle:hover .chev { color: var(--accent); } }
+.points .detail { margin: 0 0 14px; font-size: 14px; line-height: 1.75; color: var(--body); overflow-wrap: anywhere; animation: open .25s ease-out; }
+@keyframes open { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 .ref { margin-left: 8px; padding: 4px 0; font-size: 12px; font-weight: 700; text-decoration: none; white-space: nowrap; color: var(--accent); }
 .ref:hover { text-decoration: underline; }
 
@@ -125,4 +132,6 @@ h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--accent); }
   .lane button[data-copy] { display: none; }
   .rise { opacity: 1; animation: none; }
   .logs li.now .msg { animation: none; }
+  .points .detail { animation: none; }
+  .points .chev { transition: none; }
 }
