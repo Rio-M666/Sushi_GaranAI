@@ -59,8 +59,36 @@ class MakeSearchFnTest(unittest.TestCase):
         newer = (date.today() - timedelta(days=10)).isoformat()
         self.assertEqual(self._date_from_used(newer), newer)
 
+    def test_date_from_equal_to_window_start_is_kept(self) -> None:
+        self.assertEqual(self._date_from_used(self.floor), self.floor)
+
     def test_unparsable_date_from_uses_window_start(self) -> None:
         self.assertEqual(self._date_from_used("きのう"), self.floor)
+
+
+class FallbackAgentStepsTest(unittest.TestCase):
+    """簡易エージェントも max_steps を守ること."""
+
+    def _queries(self, max_steps: int | None) -> list[str]:
+        import api
+
+        seen: list[str] = []
+
+        def fake_search(query: str, date_from: str | None = None, limit: int = 5) -> list[dict]:
+            seen.append(query)
+            return []
+
+        list(api._fallback_agent("トヨタ", "investor", max_steps, search_fn=fake_search))
+        return seen
+
+    def test_one_step_searches_once(self) -> None:
+        self.assertEqual(len(self._queries(1)), 1)
+
+    def test_default_uses_agent_max_steps(self) -> None:
+        import api
+
+        expected = min(api.AGENT_MAX_STEPS, len(api._FALLBACK_QUERIES["investor"]))
+        self.assertEqual(len(self._queries(None)), expected)
 
 
 if __name__ == "__main__":

@@ -124,6 +124,7 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 MAX_CHUNK_CHARS = 1200  # LLM へ渡すトークン量を抑える
+# int_env は直後の MAX_LIMIT の計算(import 時)で使うので、この位置より下に移さないこと
 def int_env(name: str, default: int, *, lo: int, hi: int) -> int:
     """環境変数を整数として読み、lo〜hi に丸める.
 

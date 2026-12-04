@@ -192,13 +192,14 @@ _FALLBACK_QUERIES = {
 def _fallback_agent(
     company: str, mode: str = "investor", max_steps: int | None = None, *, search_fn: Callable[..., list[dict]] | None = None
 ) -> Iterator[dict]:
-    max_steps = max_steps or AGENT_MAX_STEPS
+    max_steps = max_steps if max_steps is not None else AGENT_MAX_STEPS
     search = search_fn or make_search_fn(None)
     sources: dict[tuple[str, str, str], int] = {}
     source_list: list[dict] = []
     buckets: list[list[dict]] = []
 
-    for step, words in enumerate(_FALLBACK_QUERIES[mode], 1):
+    # max_steps を超える検索はしない(既定 2 なら「追い風」と「向かい風」を 1 回ずつ)
+    for step, words in enumerate(_FALLBACK_QUERIES[mode][: max(1, max_steps)], 1):
         query = f"{company} {words}"
         yield {"type": "log", "step": step, "action": "search", "message": f"GaranAI検索: 『{query}』"}
         arts = search(query, limit=4)
@@ -216,12 +217,13 @@ def _fallback_agent(
             points.append({"title": a["title"][:30], "detail": f"{a['chunk'][:80]} [{ref}]", "refs": [ref]})
         buckets.append(points)
 
-    yield {"type": "log", "step": 3, "action": "synthesize", "message": "結果を統合中（簡易モード）"}
+    yield {"type": "log", "step": len(buckets) + 1, "action": "synthesize", "message": "結果を統合中（簡易モード）"}
     if not source_list:
         yield empty_result(company, mode, "該当する報道データが見つかりませんでした。")
         return
 
-    pos, neg = buckets[0][:3], buckets[1][:3]
+    pos = buckets[0][:3]
+    neg = buckets[1][:3] if len(buckets) > 1 else []
     q = "注目ポイント" if mode == "investor" else "逆質問"
     yield {
         "type": "result",
