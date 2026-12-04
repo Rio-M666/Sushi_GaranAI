@@ -1,0 +1,796 @@
+"""Backend A: GaranScope エージェント本体（Tool Calling ループ・出典自動採番・JSON生成）."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterator
+
+from prompts import (
+    AGENT_TOOLS,
+    MODE_LABELS,
+    build_initial_user_prompt,
+    build_second_angle_prompt,
+    build_synthesis_prompt,
+    build_system_prompt,
+    normalize_mode,
+)
+
+DEFAULT_LLM_MODEL = "gpt-4o-mini"
+DEFAULT_MAX_CHUNK_CHARS = 1200
+MAX_LIMIT_PER_SEARCH = 10
+MIN_REQUIRED_SEARCHES = 2
+
+SearchFn = Callable[..., list[dict[str, Any]]]
+CompletionFn = Callable[..., Any]
+
+_ENV_LOADED = False
+_REF_PATTERN = re.compile(r"\[(\d+)\]")
+
+
+def _load_dotenv_if_available() -> None:
+    """python-dotenv が利用可能な場合のみ .env を読み込む（1回のみ）."""
+    global _ENV_LOADED
+    if _ENV_LOADED:
+        return
+    _ENV_LOADED = True
+    try:
+        from dotenv import load_dotenv  # type: ignore[import-not-found]
+
+        load_dotenv()
+    except Exception:
+        pass
+
+
+def _resolve_search_fn(search_fn: SearchFn | None) -> SearchFn:
+    """検索関数を解決する（未指定時は Backend B の garanai_client.search_garanai を遅延インポート）."""
+    if search_fn is not None:
+        return search_fn
+    from garanai_client import search_garanai  # type: ignore[import-not-found]
+
+    return search_garanai
+
+
+@dataclass
+class SourceRegistry:
+    """取得記事をメモリ上で管理し、(provider, title, published_at) で重複排除・ref_id 採番を行う."""
+
+    _key_to_ref_id: dict[tuple[str, str, str], int] = field(default_factory=dict)
+    _sources: list[dict[str, Any]] = field(default_factory=list)
+    _chunks_by_ref_id: dict[int, list[str]] = field(default_factory=dict)
+
+    @property
+    def count(self) -> int:
+        return len(self._sources)
+
+    @property
+    def ref_ids(self) -> list[int]:
+        return [s["ref_id"] for s in self._sources]
+
+    def register(self, article: dict[str, Any]) -> tuple[int, bool]:
+        """記事を登録して (ref_id, is_new) を返す."""
+        provider = str(article.get("provider") or "不明").strip()
+        title = str(article.get("title") or "無題").strip()
+        published_at = str(article.get("published_at") or "").strip()
+        key = (provider, title, published_at)
+
+        existing_id = self._key_to_ref_id.get(key)
+        if existing_id is not None:
+            # 既存ソースに url がなく今回の記事に url がある場合は補完
+            url = str(article.get("url") or "").strip()
+            if url and not self._sources[existing_id - 1].get("url"):
+                self._sources[existing_id - 1]["url"] = url
+            return existing_id, False
+
+        ref_id = len(self._sources) + 1
+        entry: dict[str, Any] = {
+            "ref_id": ref_id,
+            "provider": provider,
+            "title": title,
+            "published_at": published_at,
+        }
+        url = str(article.get("url") or "").strip()
+        if url:
+            entry["url"] = url
+
+        self._key_to_ref_id[key] = ref_id
+        self._sources.append(entry)
+        self._chunks_by_ref_id[ref_id] = []
+        return ref_id, True
+
+    def _add_chunk(self, ref_id: int, chunk: str) -> None:
+        if not chunk:
+            return
+        chunks = self._chunks_by_ref_id.setdefault(ref_id, [])
+        if chunk not in chunks:
+            chunks.append(chunk)
+
+    def format_articles_for_llm(
+        self,
+        articles: list[dict[str, Any]],
+        max_chunk_chars: int = DEFAULT_MAX_CHUNK_CHARS,
+    ) -> tuple[str, int]:
+        """記事リストを採番・重複排除しつつ LLM 向けツール出力文字列に変換する.
+
+        Returns:
+            (formatted_text, newly_registered_count)
+        """
+        if not articles:
+            return "検索結果: 0件（該当する報道記事が見つかりませんでした）。別のキーワードで再検索を検討してください。", 0
+
+        lines: list[str] = []
+        new_count = 0
+        seen_chunk_keys: set[tuple[int, str]] = set()
+
+        for article in articles:
+            if not isinstance(article, dict):
+                continue
+            ref_id, is_new = self.register(article)
+            if is_new:
+                new_count += 1
+
+            provider = str(article.get("provider") or "不明").strip()
+            title = str(article.get("title") or "無題").strip()
+            published_at = str(article.get("published_at") or "日付不明").strip() or "日付不明"
+            chunk = str(article.get("chunk") or "").strip()
+            if len(chunk) > max_chunk_chars:
+                chunk = chunk[:max_chunk_chars].rstrip() + "..."
+
+            self._add_chunk(ref_id, chunk)
+
+            chunk_key = (ref_id, chunk)
+            if chunk_key in seen_chunk_keys:
+                continue
+            seen_chunk_keys.add(chunk_key)
+
+            lines.append(
+                f"[{ref_id}] タイトル: {title} | 提供元: {provider} | 公開日: {published_at}\n"
+                f"本文: {chunk}"
+            )
+
+        if not lines:
+            return "検索結果: 0件（有効な記事データがありませんでした）。", 0
+
+        header = f"検索結果: {len(lines)}件（うち新規出典: {new_count}件 / 累計出典: {self.count}件）"
+        return header + "\n\n" + "\n\n---\n\n".join(lines), new_count
+
+    def render_evidence_corpus(self) -> str:
+        """収集済みの全一次報道データを ref_id 昇順でクリーンに整形する（最終統合用）."""
+        blocks: list[str] = []
+        for src in self._sources:
+            ref_id = src["ref_id"]
+            pub = src["published_at"] or "日付不明"
+            chunks = self._chunks_by_ref_id.get(ref_id) or []
+            body = "\n".join(chunks) if chunks else "（本文抜粋なし）"
+            blocks.append(
+                f"[{ref_id}] タイトル: {src['title']} | 提供元: {src['provider']} | 公開日: {pub}\n"
+                f"本文:\n{body}"
+            )
+        return "\n\n---\n\n".join(blocks)
+
+    def to_list(self) -> list[dict[str, Any]]:
+        """契約スキーマに沿った出典リスト（ref_id 昇順）のコピーを返す."""
+        return [dict(item) for item in self._sources]
+
+
+def _default_completion(
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None = None,
+    tool_choice: str | None = None,
+    response_format: dict[str, Any] | None = None,
+    temperature: float = 0.2,
+) -> Any:
+    """litellm（優先）または openai SDK でチャット補完を実行する."""
+    _load_dotenv_if_available()
+
+    kwargs: dict[str, Any] = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+    }
+    if tools is not None:
+        kwargs["tools"] = tools
+        if tool_choice is not None:
+            kwargs["tool_choice"] = tool_choice
+    if response_format is not None:
+        kwargs["response_format"] = response_format
+
+    try:
+        import litellm  # type: ignore[import-not-found]
+
+        return litellm.completion(drop_params=True, **kwargs)
+    except ImportError:
+        pass
+
+    try:
+        from openai import OpenAI  # type: ignore[import-not-found]
+
+        client = OpenAI()
+        return client.chat.completions.create(**kwargs)
+    except ImportError as exc:
+        raise RuntimeError(
+            "LLM クライアントが見つかりません。`pip install litellm` または `pip install openai` を実行してください。"
+        ) from exc
+
+
+def _get_attr_or_key(obj: Any, name: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _extract_message_and_tool_calls(response: Any) -> tuple[str, list[dict[str, Any]]]:
+    """LiteLLM / OpenAI レスポンスから (content, normalized_tool_calls) を抽出する."""
+    choices = _get_attr_or_key(response, "choices") or []
+    if not choices:
+        return "", []
+
+    message = _get_attr_or_key(choices[0], "message")
+    if message is None:
+        return "", []
+
+    content = _get_attr_or_key(message, "content") or ""
+    if not isinstance(content, str):
+        content = str(content)
+
+    raw_tool_calls = _get_attr_or_key(message, "tool_calls") or []
+    normalized_calls: list[dict[str, Any]] = []
+    for idx, tc in enumerate(raw_tool_calls):
+        tc_id = str(_get_attr_or_key(tc, "id") or f"call_{idx + 1}")
+        fn = _get_attr_or_key(tc, "function") or {}
+        fn_name = str(_get_attr_or_key(fn, "name") or "")
+        raw_args = _get_attr_or_key(fn, "arguments")
+        if isinstance(raw_args, dict):
+            args_str = json.dumps(raw_args, ensure_ascii=False)
+        elif isinstance(raw_args, str):
+            args_str = raw_args
+        else:
+            args_str = "{}"
+
+        normalized_calls.append(
+            {
+                "id": tc_id,
+                "type": "function",
+                "function": {
+                    "name": fn_name,
+                    "arguments": args_str,
+                },
+            }
+        )
+
+    return content, normalized_calls
+
+
+def _parse_tool_arguments(arguments_str: str) -> dict[str, Any]:
+    """ツール引数の JSON 文字列を安全に dict 化する."""
+    try:
+        parsed = json.loads(arguments_str)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
+    """生テキストから JSON オブジェクトを可能な限り安全に抽出・パースする."""
+    text = (raw_text or "").strip()
+    if not text:
+        return None
+
+    # 1. そのままパース
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+
+    # 2. Markdown コードフェンス ```json ... ``` または ``` ... ``` を抽出
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        try:
+            parsed = json.loads(fence_match.group(1))
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+
+    # 3. 最初の '{' から最後の '}' までを切り出してパース
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        candidate = text[start : end + 1]
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            pass
+
+    return None
+
+
+def _sanitize_refs(
+    raw_refs: Any,
+    detail_text: str,
+    valid_ref_ids: set[int],
+) -> list[int]:
+    """実在する ref_id のみに絞り込み、重複排除＋昇順ソートする."""
+    collected: list[int] = []
+
+    if isinstance(raw_refs, list):
+        for item in raw_refs:
+            try:
+                num = int(str(item).strip().strip("[]"))
+                if num in valid_ref_ids:
+                    collected.append(num)
+            except (ValueError, TypeError):
+                continue
+
+    # refs が空でも detail テキスト中に [1] 等が含まれていれば補完する
+    for match in _REF_PATTERN.findall(detail_text or ""):
+        num = int(match)
+        if num in valid_ref_ids:
+            collected.append(num)
+
+    return sorted(set(collected))
+
+
+def _normalize_point_list(
+    raw_items: Any,
+    valid_ref_ids: set[int],
+) -> list[dict[str, Any]]:
+    """positive_points / negative_points / action_items の配列を契約スキーマに正規化する."""
+    if not isinstance(raw_items, list):
+        return []
+
+    normalized: list[dict[str, Any]] = []
+    for item in raw_items:
+        if isinstance(item, dict):
+            title = str(item.get("title") or "").strip()
+            detail = str(item.get("detail") or "").strip()
+            if not title and not detail:
+                continue
+            if not title:
+                title = detail[:28] + ("..." if len(detail) > 28 else "")
+            if not detail:
+                detail = title
+            refs = _sanitize_refs(item.get("refs"), f"{title} {detail}", valid_ref_ids)
+            normalized.append(
+                {
+                    "title": title,
+                    "detail": detail,
+                    "refs": refs,
+                }
+            )
+        elif isinstance(item, str) and item.strip():
+            text = item.strip()
+            refs = _sanitize_refs([], text, valid_ref_ids)
+            normalized.append(
+                {
+                    "title": text[:28] + ("..." if len(text) > 28 else ""),
+                    "detail": text,
+                    "refs": refs,
+                }
+            )
+    return normalized
+
+
+def parse_and_normalize_report(
+    raw_text: str,
+    *,
+    company: str,
+    mode: str,
+    valid_ref_ids: set[int],
+) -> dict[str, Any]:
+    """LLM の最終出力を JSON パース・スキーマ正規化し、失敗時は安全なフォールバックを返す."""
+    parsed = _extract_json_object(raw_text)
+    if parsed is not None:
+        summary = str(parsed.get("summary") or "").strip()
+        positive_points = _normalize_point_list(parsed.get("positive_points"), valid_ref_ids)
+        negative_points = _normalize_point_list(parsed.get("negative_points"), valid_ref_ids)
+        action_items = _normalize_point_list(parsed.get("action_items"), valid_ref_ids)
+
+        if not summary:
+            summary = (
+                f"「{company}」に関する取得済みの一次報道をもとに分析を整理しました。"
+            )
+        return {
+            "summary": summary,
+            "positive_points": positive_points,
+            "negative_points": negative_points,
+            "action_items": action_items,
+        }
+
+    # JSON パース完全失敗時のフォールバック（クラッシュ防止・生テキストを活かして表示）
+    cleaned = re.sub(r"\s+", " ", (raw_text or "").strip())
+    fallback_summary = (
+        cleaned[:320] + ("..." if len(cleaned) > 320 else "")
+        if cleaned
+        else f"「{company}」の報道データを取得しましたが、構造化レポートの整形に失敗しました。"
+    )
+    fallback_refs = sorted(valid_ref_ids)[:3]
+    mode_name = MODE_LABELS.get(mode, {}).get("mode_name", mode)
+    return {
+        "summary": fallback_summary,
+        "positive_points": [
+            {
+                "title": "取得報道を確認してください",
+                "detail": (
+                    f"{mode_name}の構造化出力の整形に失敗したため、下の出典一覧から一次報道をご確認ください。"
+                ),
+                "refs": fallback_refs,
+            }
+        ],
+        "negative_points": [],
+        "action_items": [
+            {
+                "title": "再実行または別キーワードでの確認",
+                "detail": "一時的な出力形式の乱れが発生しました。もう一度分析を実行すると改善する場合があります。",
+                "refs": fallback_refs,
+            }
+        ],
+    }
+
+
+def _build_empty_result_data(company: str, mode: str) -> dict[str, Any]:
+    """検索結果が 0 件だった場合に創作せず正直に返すためのデータ."""
+    if mode == "student":
+        action_detail = (
+            "正式社名・略称・親会社名など表記を変えて再検索するか、"
+            "業界全体のキーワードで周辺動向を確認してください。"
+        )
+    else:
+        action_detail = (
+            "正式社名・証券コード・主要ブランド名など表記を変えて再検索し、"
+            "一次報道の有無を確認してください。"
+        )
+    return {
+        "summary": (
+            f"「{company}」に関して、GaranAI の報道データベースから該当する報道データが見つかりませんでした。"
+            "推測による補完は行わず、取得結果のみを表示しています。"
+        ),
+        "positive_points": [],
+        "negative_points": [],
+        "action_items": [
+            {
+                "title": "企業名の表記を変えて再検索",
+                "detail": action_detail,
+                "refs": [],
+            }
+        ],
+    }
+
+
+def _call_synthesis_completion(
+    completion_fn: CompletionFn,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    temperature: float,
+) -> Any:
+    """response_format=json_object で最終整形を試み、非対応モデル時は自動フォールバックする."""
+    try:
+        return completion_fn(
+            model=model,
+            messages=messages,
+            tools=None,
+            response_format={"type": "json_object"},
+            temperature=temperature,
+        )
+    except Exception:
+        return completion_fn(
+            model=model,
+            messages=messages,
+            tools=None,
+            response_format=None,
+            temperature=temperature,
+        )
+
+
+def run_company_agent(
+    company: str,
+    mode: str = "investor",
+    max_steps: int = 4,
+    *,
+    search_fn: SearchFn | None = None,
+    completion_fn: CompletionFn | None = None,
+    model: str | None = None,
+    temperature: float | None = None,
+) -> Iterator[dict[str, Any]]:
+    """企業名とモードを受け取り、逐次ログイベントを yield し最後に構造化結果イベントを 1 回 yield する.
+
+    契約 (Plan.md §4.2):
+        - 途中イベント: {"type": "log", "step": int, "action": str, "message": str}
+        - 最終イベント: {"type": "result", "mode": str, "company": str, "data": dict, "sources": list}
+    """
+    _load_dotenv_if_available()
+
+    normalized_mode = normalize_mode(mode)
+    target_company = (company or "").strip()
+    effective_max_steps = max(1, int(max_steps))
+
+    if not target_company:
+        yield {
+            "type": "log",
+            "step": 1,
+            "action": "think",
+            "message": "企業名が入力されていないため検索をスキップします。",
+        }
+        yield {
+            "type": "result",
+            "mode": normalized_mode,
+            "company": "",
+            "data": {
+                "summary": "分析対象の企業名を入力してください。",
+                "positive_points": [],
+                "negative_points": [],
+                "action_items": [],
+            },
+            "sources": [],
+        }
+        return
+
+    resolved_model = (
+        model
+        or os.getenv("LLM_MODEL")
+        or DEFAULT_LLM_MODEL
+    ).strip()
+    if temperature is None:
+        try:
+            resolved_temperature = float(os.getenv("LLM_TEMPERATURE", "0.2"))
+        except ValueError:
+            resolved_temperature = 0.2
+    else:
+        resolved_temperature = temperature
+
+    resolved_completion = completion_fn or _default_completion
+    resolved_search = _resolve_search_fn(search_fn)
+
+    registry = SourceRegistry()
+    executed_queries: list[str] = []
+    mode_label = MODE_LABELS[normalized_mode]["mode_name"]
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": build_system_prompt(target_company, normalized_mode)},
+        {"role": "user", "content": build_initial_user_prompt(target_company, normalized_mode)},
+    ]
+
+    last_step = 0
+    for step in range(1, effective_max_steps + 1):
+        last_step = step
+        yield {
+            "type": "log",
+            "step": step,
+            "action": "think",
+            "message": (
+                f"「{target_company}」を{mode_label}で分析中（検索方針を判断: Step {step}/{effective_max_steps}）"
+            ),
+        }
+
+        try:
+            response = resolved_completion(
+                model=resolved_model,
+                messages=messages,
+                tools=AGENT_TOOLS,
+                tool_choice="auto",
+                temperature=resolved_temperature,
+            )
+        except Exception as exc:
+            yield {
+                "type": "log",
+                "step": step,
+                "action": "think",
+                "message": f"LLM 呼び出し中にエラーが発生したため検索フェーズを終了します: {exc}",
+            }
+            break
+
+        assistant_content, tool_calls = _extract_message_and_tool_calls(response)
+
+        if tool_calls:
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": assistant_content,
+                    "tool_calls": tool_calls,
+                }
+            )
+
+            for tc in tool_calls:
+                tc_id = tc["id"]
+                fn_name = tc["function"]["name"]
+                fn_args = _parse_tool_arguments(tc["function"]["arguments"])
+
+                if fn_name != "search_garanai":
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "name": fn_name,
+                            "content": f"エラー: 未知のツール '{fn_name}' です。利用可能なツールは 'search_garanai' のみです。",
+                        }
+                    )
+                    continue
+
+                query = str(fn_args.get("query") or "").strip() or target_company
+                raw_date_from = fn_args.get("date_from")
+                date_from = str(raw_date_from).strip() if raw_date_from else None
+                try:
+                    limit = int(fn_args.get("limit", 5))
+                except (TypeError, ValueError):
+                    limit = 5
+                limit = max(1, min(limit, MAX_LIMIT_PER_SEARCH))
+
+                search_msg = f"GaranAI検索: 『{query}』"
+                if date_from:
+                    search_msg += f"（{date_from}以降）"
+                yield {
+                    "type": "log",
+                    "step": step,
+                    "action": "search",
+                    "message": search_msg,
+                }
+
+                executed_queries.append(query)
+
+                try:
+                    raw_articles = resolved_search(
+                        query=query,
+                        date_from=date_from,
+                        limit=limit,
+                    )
+                    if not isinstance(raw_articles, list):
+                        raw_articles = []
+                except Exception as exc:
+                    yield {
+                        "type": "log",
+                        "step": step,
+                        "action": "fetch",
+                        "message": f"検索エラー（『{query}』）: {exc}",
+                    }
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc_id,
+                            "name": "search_garanai",
+                            "content": f"検索中にエラーが発生しました: {exc}",
+                        }
+                    )
+                    continue
+
+                formatted_tool_output, new_count = registry.format_articles_for_llm(raw_articles)
+                yield {
+                    "type": "log",
+                    "step": step,
+                    "action": "fetch",
+                    "message": (
+                        f"『{query}』から {len(raw_articles)}件取得"
+                        f"（新規出典 {new_count}件 / 累計 {registry.count}件）"
+                    ),
+                }
+
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc_id,
+                        "name": "search_garanai",
+                        "content": formatted_tool_output,
+                    }
+                )
+            continue
+
+        # tool_calls なし: LLM が検索終了を判断した場合
+        if assistant_content:
+            messages.append({"role": "assistant", "content": assistant_content})
+
+        # 自律マルチ検索ガード: 1回以下しか検索しておらず、まだステップに余裕があれば反対視点を促す
+        if len(executed_queries) < MIN_REQUIRED_SEARCHES and step < effective_max_steps:
+            yield {
+                "type": "log",
+                "step": step,
+                "action": "think",
+                "message": "片側の視点に偏らないよう、反対側の観点（追い風／向かい風）の追加検索を指示します。",
+            }
+            messages.append(
+                {
+                    "role": "user",
+                    "content": build_second_angle_prompt(
+                        company=target_company,
+                        mode=normalized_mode,
+                        executed_queries=executed_queries,
+                        article_count=registry.count,
+                    ),
+                }
+            )
+            continue
+
+        break
+
+    # 検索結果が0件だった場合はハルシネーションを防ぎ正直に返す
+    if registry.count == 0:
+        yield {
+            "type": "log",
+            "step": last_step + 1,
+            "action": "synthesize",
+            "message": "該当する一次報道データが見つからなかったため、結果をそのまま返却します。",
+        }
+        yield {
+            "type": "result",
+            "mode": normalized_mode,
+            "company": target_company,
+            "data": _build_empty_result_data(target_company, normalized_mode),
+            "sources": [],
+        }
+        return
+
+    # 最終統合ステップ（ツールを無効化し、クリーンなメッセージで JSON 出力を強制）
+    # ※ tool_calls 履歴を残さず整理済みコーパスを渡すことで、OpenAI/Gemini/Claude 全モデルで安定動作する
+    synth_step = last_step + 1
+    yield {
+        "type": "log",
+        "step": synth_step,
+        "action": "synthesize",
+        "message": (
+            f"収集した一次報道 {registry.count}件をもとに、{mode_label}の構造化レポートを生成中..."
+        ),
+    }
+
+    executed_summary = " / ".join(f"『{q}』" for q in executed_queries)
+    synthesis_user_content = (
+        f"## 実行済み検索クエリ\n{executed_summary}\n\n"
+        f"## 取得済み一次報道データ（GaranAI）\n"
+        f"{registry.render_evidence_corpus()}\n\n"
+        f"{build_synthesis_prompt(company=target_company, mode=normalized_mode, valid_ref_ids=registry.ref_ids)}"
+    )
+    synthesis_messages: list[dict[str, Any]] = [
+        {"role": "system", "content": build_system_prompt(target_company, normalized_mode)},
+        {"role": "user", "content": synthesis_user_content},
+    ]
+
+    raw_final_text = ""
+    try:
+        final_response = _call_synthesis_completion(
+            resolved_completion,
+            model=resolved_model,
+            messages=synthesis_messages,
+            temperature=resolved_temperature,
+        )
+        raw_final_text, _ = _extract_message_and_tool_calls(final_response)
+    except Exception as exc:
+        yield {
+            "type": "log",
+            "step": synth_step,
+            "action": "synthesize",
+            "message": f"最終レポート生成時にエラーが発生したためフォールバックを返します: {exc}",
+        }
+
+    report_data = parse_and_normalize_report(
+        raw_final_text,
+        company=target_company,
+        mode=normalized_mode,
+        valid_ref_ids=set(registry.ref_ids),
+    )
+
+    yield {
+        "type": "result",
+        "mode": normalized_mode,
+        "company": target_company,
+        "data": report_data,
+        "sources": registry.to_list(),
+    }
+
+
+if __name__ == "__main__":
+    import sys
+
+    cli_company = sys.argv[1] if len(sys.argv) > 1 else "ソフトバンク"
+    cli_mode = sys.argv[2] if len(sys.argv) > 2 else "investor"
+    for event in run_company_agent(cli_company, mode=cli_mode):
+        if event["type"] == "log":
+            print(f"[Step {event['step']}][{event['action']}] {event['message']}")
+        else:
+            print(json.dumps(event, ensure_ascii=False, indent=2))
+
