@@ -54,7 +54,43 @@ def _config() -> dict[str, Any]:
         "auth_header": os.getenv("GARANAI_AUTH_HEADER", "Authorization").strip(),
         "method": os.getenv("GARANAI_HTTP_METHOD", "GET").strip().upper(),
         "timeout": float(os.getenv("GARANAI_TIMEOUT", "15")),
+        # OAuth2 client credentials(client_id / client_secret 方式の場合)
+        "client_id": os.getenv("GARANAI_CLIENT_ID", "").strip(),
+        "client_secret": os.getenv("GARANAI_CLIENT_SECRET", "").strip(),
+        "token_url": os.getenv("GARANAI_TOKEN_URL", "").strip(),
+        "scope": os.getenv("GARANAI_SCOPE", "").strip(),
     }
+
+
+# アクセストークンのメモリキャッシュ(ファイルには保存しない)
+_token_cache: dict[str, Any] = {"token": None, "expires_at": 0.0}
+
+
+def _get_access_token(cfg: dict[str, Any]) -> str:
+    """client_id / client_secret からアクセストークンを取得(期限内は再利用)."""
+    import time
+
+    if _token_cache["token"] and time.time() < _token_cache["expires_at"] - 30:
+        return _token_cache["token"]
+    if not cfg["token_url"]:
+        raise RuntimeError("GARANAI_TOKEN_URL が未設定です")
+    data = {"grant_type": "client_credentials"}
+    if cfg["scope"]:
+        data["scope"] = cfg["scope"]
+    with httpx.Client(timeout=cfg["timeout"]) as client:
+        # 一般的な2方式(Basic 認証 / ボディに id・secret)を順に試す
+        resp = client.post(cfg["token_url"], data=data, auth=(cfg["client_id"], cfg["client_secret"]))
+        if resp.status_code in (400, 401):
+            resp = client.post(cfg["token_url"], data={
+                **data, "client_id": cfg["client_id"], "client_secret": cfg["client_secret"]})
+    resp.raise_for_status()
+    body = resp.json()
+    token = body.get("access_token") or body.get("token") or body.get("accessToken")
+    if not token:
+        raise RuntimeError(f"トークン応答に access_token がありません: {list(body)}")
+    _token_cache["token"] = token
+    _token_cache["expires_at"] = time.time() + float(body.get("expires_in", 3600))
+    return token
 
 
 # リクエストのパラメータ名(API 仕様に合わせて書き換える)
@@ -139,7 +175,9 @@ def _request(cfg: dict[str, Any], query: str, date_from: str | None, limit: int)
         raise RuntimeError("GARANAI_API_URL が未設定です(USE_MOCK=true でモック動作)")
 
     headers = {"Accept": "application/json"}
-    if cfg["api_key"]:
+    if cfg["client_id"] and cfg["client_secret"]:
+        headers["Authorization"] = f"Bearer {_get_access_token(cfg)}"
+    elif cfg["api_key"]:
         header = cfg["auth_header"]
         headers[header] = f"Bearer {cfg['api_key']}" if header.lower() == "authorization" else cfg["api_key"]
 
