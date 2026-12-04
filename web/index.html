@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#F3EFE6">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=JetBrains+Mono:wght@400;500&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body data-mode="investor">
@@ -54,7 +54,8 @@
   <main id="running" class="screen" hidden aria-live="polite">
     <p class="label accent" id="run-label"></p>
     <h1 id="run-company"></h1>
-    <ol class="logs" id="logs"></ol>
+    <p class="trace-meta" id="trace-meta"></p>
+    <ol class="trace" id="logs"></ol>
     <div class="bottom">
       <button class="quiet" id="stop">やめる</button>
     </div>
