@@ -128,6 +128,7 @@ def int_env(name: str, default: int, *, lo: int, hi: int) -> int:
     """環境変数を整数として読み、lo〜hi に丸める.
 
     未設定・数字でない値のときは default を使う(起動時に ValueError で落ちないように)。
+    lo より小さい値は lo に、hi より大きい値は hi に切り詰める。
     """
     raw = os.getenv(name)
     try:
@@ -196,8 +197,9 @@ def make_search_fn(recent_days: int | None) -> Callable[..., list[Article]]:
     if not recent_days:
         return search_garanai
 
-    def _search(query: str, date_from: str | None = None, limit: int = 5) -> list[Article]:
+    def _search(query: str, date_from: str | None = None, limit: int = MAX_LIMIT) -> list[Article]:
         floor = (date.today() - timedelta(days=recent_days)).isoformat()
+        # _normalize_date は読めない日付に空文字を返す。空文字は floor より小さいので floor が使われる
         given = (_normalize_date(date_from) if date_from else "") or ""
         return search_garanai(query, max(given, floor), limit)
 

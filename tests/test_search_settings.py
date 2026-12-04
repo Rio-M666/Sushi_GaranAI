@@ -20,9 +20,7 @@ from garanai_client import int_env, make_search_fn
 class IntEnvTest(unittest.TestCase):
     def _read(self, value: str | None) -> int:
         env = {} if value is None else {"X_TEST_INT": value}
-        with mock.patch.dict(os.environ, env, clear=False):
-            if value is None:
-                os.environ.pop("X_TEST_INT", None)
+        with mock.patch.dict(os.environ, env, clear=True):
             return int_env("X_TEST_INT", 5, lo=1, hi=20)
 
     def test_unset_uses_default(self) -> None:

@@ -190,9 +190,10 @@ _FALLBACK_QUERIES = {
 
 
 def _fallback_agent(
-    company: str, mode: str = "investor", max_steps: int = AGENT_MAX_STEPS, *, search_fn: Callable[..., list[dict]] | None = None
+    company: str, mode: str = "investor", max_steps: int | None = None, *, search_fn: Callable[..., list[dict]] | None = None
 ) -> Iterator[dict]:
-    search_garanai = search_fn or make_search_fn(None)
+    max_steps = max_steps or AGENT_MAX_STEPS
+    search = search_fn or make_search_fn(None)
     sources: dict[tuple[str, str, str], int] = {}
     source_list: list[dict] = []
     buckets: list[list[dict]] = []
@@ -200,7 +201,7 @@ def _fallback_agent(
     for step, words in enumerate(_FALLBACK_QUERIES[mode], 1):
         query = f"{company} {words}"
         yield {"type": "log", "step": step, "action": "search", "message": f"GaranAI検索: 『{query}』"}
-        arts = search_garanai(query, limit=4)
+        arts = search(query, limit=4)
         yield {"type": "log", "step": step, "action": "fetch", "message": f"{len(arts)}件取得"}
         points = []
         for a in arts:
