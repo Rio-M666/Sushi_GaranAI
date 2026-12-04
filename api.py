@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -151,6 +152,11 @@ def analyze(
 # 就活生: 企業の歴史や長期の取り組みも見たいので全期間。
 SEARCH_WINDOW_DAYS: dict[str, int | None] = {"investor": 365, "student": None}
 
+# エージェントの検索ステップ数の上限(agent.py の既定は 4)。
+# LLM 呼び出しは 1 ステップごとに順番に行われるため、減らすほど応答が速くなる。
+# 2 あれば「追い風」と「向かい風」を 1 回ずつ検索できる。AGENT_MAX_STEPS で変更可。
+AGENT_MAX_STEPS = max(1, int(os.getenv("AGENT_MAX_STEPS", "2")))
+
 
 def _sse(company: str, mode: str) -> Iterator[str]:
     got_result = False
@@ -161,7 +167,7 @@ def _sse(company: str, mode: str) -> Iterator[str]:
     agent = run_company_agent or _fallback_agent
     search_fn = make_search_fn(SEARCH_WINDOW_DAYS.get(mode))
     try:
-        for event in agent(company, mode, search_fn=search_fn):
+        for event in agent(company, mode, max_steps=AGENT_MAX_STEPS, search_fn=search_fn):
             if event.get("type") == "result":
                 got_result = True
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
