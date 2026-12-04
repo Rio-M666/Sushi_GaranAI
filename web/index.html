@@ -13,12 +13,9 @@
 <body data-mode="investor">
 <div class="app">
 
-  <header>
+  <header id="head">
     <span class="logo">GaranScope</span>
-    <div class="modes" id="top-modes" role="group" aria-label="読む立場" hidden>
-      <button class="mode" data-mode="investor" aria-pressed="true">投資家</button>
-      <button class="mode" data-mode="student" aria-pressed="false">就活生</button>
-    </div>
+    <span class="head-mode" id="head-mode" hidden></span>
   </header>
 
   <main id="start" class="screen">
@@ -64,6 +61,20 @@
   <main id="result" hidden>
     <h1 id="res-company"></h1>
     <p class="basis" id="basis"></p>
+
+    <!-- 読みやすさ: 結果のすぐ上に、控えめな1行で置く -->
+    <div class="tools">
+      <div class="tool-row" role="group" aria-label="読みやすさ">
+        <button class="tool" id="ruby-toggle" aria-pressed="false" aria-controls="ruby-levels">ふりがな</button>
+        <button class="tool" id="size-toggle" aria-pressed="false">大きな文字</button>
+        <button class="tool" id="speak" aria-pressed="false" hidden>読み上げる</button>
+      </div>
+      <div class="tool-row sub" id="ruby-levels" role="group" aria-label="ふりがなを付ける漢字" hidden>
+        <button class="tool" data-ruby="hard" aria-pressed="true">むずかしい漢字だけ</button>
+        <button class="tool" data-ruby="all" aria-pressed="false">すべての漢字</button>
+      </div>
+      <p class="tool-note" id="ruby-hint" aria-live="polite"></p>
+    </div>
 
     <section class="block first">
       <h2 id="h-summary"></h2>

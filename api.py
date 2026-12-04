@@ -10,6 +10,7 @@
     GET /health                              動作モード確認
     GET /presets                             デモ用プリセット企業 + モード別表示ラベル
     GET /analyze?company=トヨタ&mode=investor  エージェント実行(SSE)
+    POST /ruby  {"texts": [...]}             画面の文字にふりがなを付けるための読み(furigana.py)
 
 /analyze の SSE は agent.run_company_agent の yield をそのまま 1 イベント = 1 行の
 ``data: {json}`` で流す。最後に result(エラー時は error → result)が届いたら終了。
@@ -29,14 +30,17 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Callable, Iterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from garanai_client import _config, int_env, make_search_fn
 from schemas import MODE_LABELS, MODES, empty_result
@@ -52,7 +56,21 @@ except Exception as e:  # noqa: BLE001 - agent.py 未完成でも起動させる
     run_company_agent = None  # type: ignore[assignment]
     AGENT_SOURCE = "fallback"
 
-app = FastAPI(title="GaranScope API")
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):  # type: ignore[no-untyped-def]
+    # ふりがなの解析器を起動時に1回だけ作っておく(初回の要求が遅くならないように)
+    try:
+        from furigana import warm_up
+
+        if not warm_up():
+            logger.info("fugashi / unidic-lite がないため、ふりがなは使えません(ほかの機能は動きます)")
+    except Exception:  # ふりがなの準備に失敗しても API は起動させる
+        logger.exception("ふりがなの準備に失敗しました")
+    yield
+
+
+app = FastAPI(title="GaranScope API", lifespan=_lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -130,6 +148,47 @@ def presets() -> dict[str, Any]:
     from mock_data import DEMO_COMPANIES
 
     return {"companies": DEMO_COMPANIES, "labels": MODE_LABELS}
+
+
+# ---------------------------------------------------------------------------
+# ふりがな(Web 画面の「読みやすさ」設定)
+# ---------------------------------------------------------------------------
+
+# 1回の要求の上限。結果画面の文字は多くても数千字なので、それに余裕を持たせた値にする。
+# 解析は CPU を使うので、大きな要求で /analyze などを待たせないよう小さめにしている。
+RUBY_MAX_TEXTS = 200
+RUBY_MAX_CHARS = 8000
+
+
+class RubyRequest(BaseModel):
+    texts: list[str] = Field(..., max_length=RUBY_MAX_TEXTS)
+
+
+@app.post("/ruby")
+def ruby(req: RubyRequest) -> JSONResponse:
+    """画面に出している文字(分析結果・見出し)を区切り、漢字の部分に読みを付けて返す.
+
+    返す形: {"results": [[{"text": "調", "ruby": "しら", "hard": false}, {"text": "べる"}], ...]}
+    hard は小学校で習わない漢字を含むか。どこまで読みを出すかは画面側で選ぶ。
+    """
+    # 文の数の上限は RubyRequest(Field の max_length)で、合計の文字数はここで確かめる
+    total_chars = sum(len(t) for t in req.texts)
+    if total_chars > RUBY_MAX_CHARS:
+        raise HTTPException(413, f"文字数が多すぎます(合計 {RUBY_MAX_CHARS} 文字まで)")
+    started = time.perf_counter()
+    try:
+        from furigana import FuriganaBusy, ruby_segments_many
+
+        # 解析器は1つだけで、ロックで1つずつ使う。順番を待ちきれないときは 503 で返す
+        results = ruby_segments_many(req.texts)
+    except ImportError:
+        raise HTTPException(503, "ふりがなには fugashi と unidic-lite が必要です(pip install -r requirements.txt)") from None
+    except FuriganaBusy:
+        raise HTTPException(503, "ふりがなの処理が混み合っています。少し待ってから試してください", headers={"Retry-After": "2"}) from None
+    # 処理時間だけを記録する(文字そのものは記録しない)
+    logger.info("ruby: %d texts / %d chars in %.0f ms", len(req.texts), total_chars, (time.perf_counter() - started) * 1000)
+    # 分析結果の文字を含むので保存させない
+    return JSONResponse({"results": results}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/analyze")
