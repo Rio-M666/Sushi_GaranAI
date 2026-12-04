@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from garanai_client import _config, search_garanai  # search_garanai は簡易エージェント(モック)用
+from garanai_client import _config, make_search_fn
 from schemas import MODE_LABELS, MODES, empty_result
 
 logger = logging.getLogger("api")
@@ -146,6 +146,12 @@ def analyze(
     )
 
 
+# モードごとの検索期間(日数)。None は期間を絞らない。
+# 投資家: 古い決算記事が関連度上位に来るのを防ぎ、直近の材料に集中する。
+# 就活生: 企業の歴史や長期の取り組みも見たいので全期間。
+SEARCH_WINDOW_DAYS: dict[str, int | None] = {"investor": 365, "student": None}
+
+
 def _sse(company: str, mode: str) -> Iterator[str]:
     got_result = False
     if run_company_agent is None and not _config()["use_mock"]:
@@ -153,8 +159,9 @@ def _sse(company: str, mode: str) -> Iterator[str]:
         yield f"data: {json.dumps(empty_result(company, mode, 'agent.py が未接続です（本番データでは簡易モードを使用しません）。'), ensure_ascii=False)}\n\n"
         return
     agent = run_company_agent or _fallback_agent
+    search_fn = make_search_fn(SEARCH_WINDOW_DAYS.get(mode))
     try:
-        for event in agent(company, mode):
+        for event in agent(company, mode, search_fn=search_fn):
             if event.get("type") == "result":
                 got_result = True
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
@@ -177,7 +184,10 @@ _FALLBACK_QUERIES = {
 }
 
 
-def _fallback_agent(company: str, mode: str = "investor", max_steps: int = 4) -> Iterator[dict]:
+def _fallback_agent(
+    company: str, mode: str = "investor", max_steps: int = 4, *, search_fn: Callable[..., list[dict]] | None = None
+) -> Iterator[dict]:
+    search_garanai = search_fn or make_search_fn(None)
     sources: dict[tuple[str, str, str], int] = {}
     source_list: list[dict] = []
     buckets: list[list[dict]] = []
