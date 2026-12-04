@@ -190,8 +190,11 @@ def _default_completion(
     tool_choice: str | None = None,
     response_format: dict[str, Any] | None = None,
     temperature: float = 0.2,
+    stream: bool = False,
 ) -> Any:
     """litellm（優先）または openai SDK でチャット補完を実行する.
+
+    stream=True のときはチャンクのイテレータを返す（最終まとめの逐次表示用）。
 
     OpenAI 互換のカスタムエンドポイント（ai& https://api.aiand.com/v1 等）を使う場合は
     `LLM_API_BASE`（または `OPENAI_BASE_URL`）と `LLM_API_KEY`（または `AIAND_API_KEY` / `OPENAI_API_KEY`）
@@ -217,6 +220,8 @@ def _default_completion(
             kwargs["tool_choice"] = tool_choice
     if response_format is not None:
         kwargs["response_format"] = response_format
+    if stream:
+        kwargs["stream"] = True
 
     try:
         import litellm  # type: ignore[import-not-found]
@@ -574,6 +579,174 @@ def _call_synthesis_completion(
         )
 
 
+# ---------------------------------------------------------------------------
+# 最終まとめの逐次表示（完成した項目から順に log イベントで流す）
+# ---------------------------------------------------------------------------
+
+_STREAM_SECTIONS: tuple[str, ...] = ("positive_points", "negative_points", "action_items")
+_STREAM_LABELS: dict[str, dict[str, str]] = {
+    "investor": {
+        "summary": "要約",
+        "positive_points": "強気材料",
+        "negative_points": "弱気材料",
+        "action_items": "注目ポイント",
+    },
+    "student": {
+        "summary": "要約",
+        "positive_points": "強み",
+        "negative_points": "課題",
+        "action_items": "逆質問",
+    },
+}
+_SUMMARY_PATTERN = re.compile(r'"summary"\s*:\s*"((?:\\.|[^"\\])*)"')
+
+
+class _PartialReportScanner:
+    """書き途中の JSON テキストから、書き上がった summary / 各項目を順に取り出す."""
+
+    def __init__(self) -> None:
+        self._summary_done = False
+        self._counts = {key: 0 for key in _STREAM_SECTIONS}
+        self._decoder = json.JSONDecoder()
+
+    def scan(self, text: str) -> list[tuple[str, Any]]:
+        found: list[tuple[str, Any]] = []
+        if not self._summary_done:
+            m = _SUMMARY_PATTERN.search(text)
+            if m:
+                try:
+                    summary = json.loads(f'"{m.group(1)}"')
+                except ValueError:
+                    summary = m.group(1)
+                self._summary_done = True
+                found.append(("summary", summary))
+
+        for key in _STREAM_SECTIONS:
+            m = re.search(rf'"{key}"\s*:\s*\[', text)
+            if not m:
+                continue
+            pos = m.end()
+            items: list[Any] = []
+            while True:
+                while pos < len(text) and text[pos] in " \t\r\n,":
+                    pos += 1
+                if pos >= len(text) or text[pos] != "{":
+                    break
+                try:
+                    obj, pos = self._decoder.raw_decode(text, pos)
+                except ValueError:
+                    break  # まだ書き途中
+                items.append(obj)
+            for obj in items[self._counts[key]:]:
+                found.append((key, obj))
+            self._counts[key] = max(self._counts[key], len(items))
+        return found
+
+
+def _is_full_response(response: Any) -> bool:
+    """ストリームではなく、完成済みのレスポンスかどうか."""
+    return isinstance(response, dict) or hasattr(response, "choices") and not hasattr(response, "__next__")
+
+
+def _iter_stream_text(response: Any) -> Iterator[str]:
+    """LiteLLM / OpenAI のストリームから本文の差分テキストを取り出す."""
+    for chunk in response:
+        choices = _get_attr_or_key(chunk, "choices") or []
+        if not choices:
+            continue
+        delta = _get_attr_or_key(choices[0], "delta")
+        piece = _get_attr_or_key(delta, "content") if delta is not None else None
+        if piece:
+            yield str(piece)
+
+
+def _partial_log_message(mode: str, key: str, value: Any, index: int) -> str:
+    labels = _STREAM_LABELS.get(mode, _STREAM_LABELS["investor"])
+    if key == "summary":
+        text = _REF_PATTERN.sub("", str(value or "")).strip()
+        return f"✍ {labels['summary']}: {text[:120]}{'…' if len(text) > 120 else ''}"
+    title = ""
+    if isinstance(value, dict):
+        title = str(value.get("title") or value.get("detail") or "")
+    elif isinstance(value, str):
+        title = value
+    title = _REF_PATTERN.sub("", title).strip()
+    return f"✍ {labels[key]}{index}: {title[:60]}"
+
+
+def _stream_synthesis(
+    completion_fn: CompletionFn,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    temperature: float,
+    mode: str,
+    step: int,
+) -> Iterator[dict[str, Any]]:
+    """最終まとめをストリーミングで生成し、書き上がった項目から log イベントを yield する.
+
+    戻り値(StopIteration.value)は完成した生テキスト。ストリーミングできない場合は
+    従来の一括生成(_call_synthesis_completion)にフォールバックする。
+    """
+    response: Any = None
+    for response_format in ({"type": "json_object"}, None):
+        try:
+            response = completion_fn(
+                model=model,
+                messages=messages,
+                tools=None,
+                response_format=response_format,
+                temperature=temperature,
+                stream=True,
+            )
+            break
+        except Exception:
+            response = None
+    if response is None:
+        final = _call_synthesis_completion(
+            completion_fn, model=model, messages=messages, temperature=temperature
+        )
+        text, _ = _extract_message_and_tool_calls(final)
+        return text
+
+    if _is_full_response(response):  # stream 非対応のクライアント(テスト用モック等)
+        text, _ = _extract_message_and_tool_calls(response)
+        return text
+
+    scanner = _PartialReportScanner()
+    counters = {key: 0 for key in _STREAM_SECTIONS}
+    buf: list[str] = []
+    text = ""
+    try:
+        for piece in _iter_stream_text(response):
+            buf.append(piece)
+            if "}" not in piece and '"' not in piece:
+                continue  # 項目の区切りになりうる文字が来たときだけ走査する
+            text = "".join(buf)
+            for key, value in scanner.scan(text):
+                if key in counters:
+                    counters[key] += 1
+                yield {
+                    "type": "log",
+                    "step": step,
+                    "action": "synthesize",
+                    "message": _partial_log_message(mode, key, value, counters.get(key, 0)),
+                }
+    except Exception as exc:  # ストリームが途中で切れたら一括生成でやり直す
+        yield {
+            "type": "log",
+            "step": step,
+            "action": "synthesize",
+            "message": f"逐次生成が中断したため、一括生成でやり直します: {exc}",
+        }
+        final = _call_synthesis_completion(
+            completion_fn, model=model, messages=messages, temperature=temperature
+        )
+        text, _ = _extract_message_and_tool_calls(final)
+        return text
+    return "".join(buf)
+
+
 def run_company_agent(
     company: str,
     mode: str = "investor",
@@ -888,13 +1061,14 @@ def run_company_agent(
 
     raw_final_text = ""
     try:
-        final_response = _call_synthesis_completion(
+        raw_final_text = yield from _stream_synthesis(
             resolved_completion,
             model=resolved_model,
             messages=synthesis_messages,
             temperature=resolved_temperature,
+            mode=normalized_mode,
+            step=synth_step,
         )
-        raw_final_text, _ = _extract_message_and_tool_calls(final_response)
     except Exception as exc:
         yield {
             "type": "log",
