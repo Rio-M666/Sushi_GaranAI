@@ -279,11 +279,12 @@
   }
 
   // 本文中の [1] を「出典1」リンクに置き換える。使った番号を返す
-  function appendWithRefs(node, text, known) {
+  // marks を渡すと、文の部分に重要用語のマーカーを付ける（下の「重要用語のマーカー」）
+  function appendWithRefs(node, text, known, marks) {
     const used = new Set();
     const parts = String(text || '').split(/\s*\[(\d+)\]/);
     parts.forEach((part, i) => {
-      if (i % 2 === 0) { if (part) node.append(document.createTextNode(part)); return; }
+      if (i % 2 === 0) { if (part) appendMarked(node, part, marks); return; }
       const n = Number(part);
       if (known.has(n)) { node.append(refLink(n)); used.add(n); }
     });
@@ -304,11 +305,11 @@
   }
 
   // 項目は最初は見出しだけを見せ、見出しをタップすると説明と出典が開く
-  function pointBody(p, id, known) {
+  function pointBody(p, id, known, marks) {
     const box = el('div', 'body');
-    const title = String(p.title || '').trim();
+    const title = String(p.title || '').trim(); // 見出しはもともと太字なのでマーカーを付けない
     const detail = el('p', 'detail');
-    const used = appendWithRefs(detail, p.detail, known);
+    const used = appendWithRefs(detail, p.detail, known, marks);
     (p.refs || []).map(Number).filter((n) => known.has(n) && !used.has(n)).forEach((n) => detail.append(refLink(n)));
 
     // 説明が見出しと同じで出典もないときは、開くものがないので見出しだけを出す
@@ -361,7 +362,7 @@
     $('h-summary').textContent = L.summary;
     const summary = $('summary');
     summary.replaceChildren();
-    appendWithRefs(summary, data.summary, known);
+    appendWithRefs(summary, data.summary, known, markBudget(mode, new Set(), 3)); // 要約は3語まで
 
     const groups = $('groups');
     groups.replaceChildren();
@@ -372,11 +373,12 @@
       const sec = el('section', 'block');
       sec.append(el('h2', '', L[key]));
       const ol = el('ol', 'points');
+      const sectionTerms = new Set(); // 同じ言葉は同じ区分で最初の1回だけ
       items.forEach((p, i) => {
         const li = el('li', 'rise');
         li.style.animationDelay = `${(k++ * 0.07).toFixed(2)}s`;
         if (numbered) li.append(el('span', 'no', String(i + 1)));
-        li.append(pointBody(p, `${key}-${i}`, known));
+        li.append(pointBody(p, `${key}-${i}`, known, markBudget(mode, sectionTerms, 1))); // 説明は1語まで
         ol.append(li);
       });
       sec.append(ol);
@@ -399,6 +401,79 @@
 
     show('result');
     refreshRuby();
+  }
+
+  // ---- 重要用語のマーカー ---------------------------------------------------
+  // 立場ごとの用語の一覧に一致した言葉にだけ、薄いマーカー（<strong class="term">）を付ける。
+  // 付ける条件:
+  //   - 1文に1語まで。項目の説明は1語まで、要約は3語まで
+  //   - 同じ言葉は、同じ区分の中で最初の1回だけ
+  //   - 1文に候補が複数あるときは、リスクの言葉（risk）を優先し、次に文の前のほうを選ぶ
+  //   - 項目の見出し・出典の見出し（記事そのもの）・会社名には付けない。数字だけの語は一覧に入れない
+  // 一覧はチームで足したり削ったりしてよい。別の言葉の一部になる言葉は TERM_EXCLUDE で除く。
+  const TERMS = {
+    investor: {
+      risk: ['下方修正', '減益', '減収', '赤字', '減損', '関税', '規制', '訴訟', 'リコール', '不正', '撤退', '債務'],
+      other: ['上方修正', '過去最高', '最高益', '営業利益', '営業益', '純利益', '経常利益', '売上高', '増益', '増収', '黒字',
+        '自社株買い', '株主還元', '増配', '配当', '設備投資', '買収', '提携', '新規事業'],
+    },
+    student: {
+      risk: ['人手不足', '長時間労働', '希望退職', 'リストラ', '競争激化', '再編', '撤退', '赤字', '不正', '規制', '関税'],
+      other: ['プロジェクト制', 'リモート勤務', '在宅勤務', '副業', '裁量', '若手', '新卒採用', '中途採用', '採用拡大', '研修', '育成',
+        '新規事業', '海外展開', '設備投資', '買収', '提携'],
+    },
+  };
+  // その言葉が、より長い別の言葉の一部として出てきたときは付けない
+  const TERM_EXCLUDE = { 不正: ['不正確'], 配当: ['配当性向'] };
+  const SENTENCE_END = /[。！？!?]$/;
+
+  function markBudget(mode, used, budget) {
+    const t = TERMS[mode] || TERMS.investor;
+    return { terms: [...t.risk.map((term) => ({ term, risk: true })), ...t.other.map((term) => ({ term, risk: false }))], used, budget, inSentence: false };
+  }
+
+  function isExcluded(text, at, term) {
+    return (TERM_EXCLUDE[term] || []).some((word) => {
+      for (let j = text.indexOf(word); j !== -1; j = text.indexOf(word, j + 1)) {
+        if (j <= at && at + term.length <= j + word.length) return true;
+      }
+      return false;
+    });
+  }
+
+  // 1文の中から付ける言葉を1つ選ぶ。リスクの言葉を優先し、同じ優先度なら文の前のほうを選ぶ
+  function pickTerm(sentence, marks) {
+    let best = null;
+    for (const { term, risk } of marks.terms) {
+      if (marks.used.has(term)) continue;
+      for (let at = sentence.indexOf(term); at !== -1; at = sentence.indexOf(term, at + 1)) {
+        if (isExcluded(sentence, at, term)) continue;
+        if (!best || (risk && !best.risk) || (risk === best.risk && at < best.at)) best = { term, at, risk };
+        break;
+      }
+    }
+    return best;
+  }
+
+  function appendMarked(node, text, marks) {
+    if (!marks) { node.append(document.createTextNode(text)); return; }
+    const sentences = text.match(/[^。！？!?]*[。！？!?]?/g).filter(Boolean);
+    for (const sentence of sentences) {
+      let rest = sentence;
+      if (!marks.inSentence && marks.budget > 0) {
+        const hit = pickTerm(sentence, marks);
+        if (hit) {
+          if (hit.at) node.append(document.createTextNode(sentence.slice(0, hit.at)));
+          node.append(el('strong', 'term', hit.term));
+          rest = sentence.slice(hit.at + hit.term.length);
+          marks.used.add(hit.term);
+          marks.budget -= 1;
+          marks.inSentence = true;
+        }
+      }
+      if (rest) node.append(document.createTextNode(rest));
+      if (SENTENCE_END.test(sentence)) marks.inSentence = false; // 文が終わったら次の文でまた選べる
+    }
   }
 
   // ---- 読みやすさ（ふりがな・文字の大きさ・読み上げ） ----------------------------
