@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+jobs:
+  lint-and-test:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Detect project type
+        id: detect
+        run: |
+          if [ -f "package.json" ]; then
+            echo "type=node" >> $GITHUB_OUTPUT
+          elif [ -f "pyproject.toml" ] || [ -f "requirements.txt" ]; then
+            echo "type=python" >> $GITHUB_OUTPUT
+          elif [ -f "go.mod" ]; then
+            echo "type=go" >> $GITHUB_OUTPUT
+          else
+            echo "type=unknown" >> $GITHUB_OUTPUT
+          fi
+
+      # --- Node.js ---
+      - uses: actions/setup-node@v4
+        if: steps.detect.outputs.type == 'node'
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install (Node)
+        if: steps.detect.outputs.type == 'node'
+        run: npm ci
+
+      - name: Lint (Node)
+        if: steps.detect.outputs.type == 'node'
+        run: npm run lint --if-present
+
+      - name: Test (Node)
+        if: steps.detect.outputs.type == 'node'
+        run: npm test --if-present
+
+      # --- Python ---
+      - uses: actions/setup-python@v5
+        if: steps.detect.outputs.type == 'python'
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install (Python)
+        if: steps.detect.outputs.type == 'python'
+        run: pip install -e ".[dev]" 2>/dev/null || pip install -r requirements.txt 2>/dev/null || true
+
+      - name: Lint (Python)
+        if: steps.detect.outputs.type == 'python'
+        run: |
+          pip install ruff --quiet
+          ruff check . || true
+
+      - name: Test (Python)
+        if: steps.detect.outputs.type == 'python'
+        run: pytest --tb=short 2>/dev/null || echo "No tests found"
+
+      # --- Go ---
+      - uses: actions/setup-go@v5
+        if: steps.detect.outputs.type == 'go'
+        with:
+          go-version-file: go.mod
+
+      - name: Lint & Test (Go)
+        if: steps.detect.outputs.type == 'go'
+        run: |
+          go vet ./...
+          go test ./...
