@@ -192,6 +192,50 @@
     document.querySelectorAll('#sources li').forEach((li) => li.classList.toggle('hl', li.dataset.ref === String(n)));
   }
 
+  // 項目は最初は見出しだけを見せ、見出しをタップすると説明と出典が開く
+  function pointBody(p, id, known) {
+    const box = el('div', 'body');
+    const title = String(p.title || '').trim();
+    const detail = el('p', 'detail');
+    const used = appendWithRefs(detail, p.detail, known);
+    (p.refs || []).map(Number).filter((n) => known.has(n) && !used.has(n)).forEach((n) => detail.append(refLink(n)));
+
+    // 説明が見出しと同じで出典もないときは、開くものがないので見出しだけを出す
+    const detailText = String(p.detail || '').replace(/\s*\[\d+\]/g, '').trim();
+    if ((!detailText || detailText === title) && !detail.querySelector('.ref')) {
+      box.append(el('p', 'plain', title));
+      return box;
+    }
+
+    detail.id = `detail-${id}`;
+    detail.hidden = true;
+    const toggle = el('button', 'toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.setAttribute('aria-controls', detail.id);
+    toggle.append(el('span', 'title', title), chevron());
+    toggle.addEventListener('click', () => {
+      const open = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttribute('aria-expanded', String(open));
+      detail.hidden = !open;
+    });
+    box.append(toggle, detail);
+    return box;
+  }
+
+  function chevron() {
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    for (const [k, v] of Object.entries({
+      class: 'chev', width: '14', height: '14', viewBox: '0 0 14 14', fill: 'none', stroke: 'currentColor',
+      'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true',
+    })) svg.setAttribute(k, v);
+    const path = document.createElementNS(NS, 'path');
+    path.setAttribute('d', 'M3 5l4 4 4-4');
+    svg.append(path);
+    return svg;
+  }
+
   function renderResult(ev) {
     const mode = MODE_NAMES[ev.mode] ? ev.mode : state.mode;
     const L = { ...FALLBACK_LABELS[mode], ...(state.labels[mode] || {}) };
@@ -220,13 +264,7 @@
         const li = el('li', 'rise');
         li.style.animationDelay = `${(k++ * 0.07).toFixed(2)}s`;
         if (numbered) li.append(el('span', 'no', String(i + 1)));
-        const box = el('div');
-        box.append(el('p', 'title', p.title || ''));
-        const detail = el('p', 'detail');
-        const used = appendWithRefs(detail, p.detail, known);
-        (p.refs || []).map(Number).filter((n) => known.has(n) && !used.has(n)).forEach((n) => detail.append(refLink(n)));
-        box.append(detail);
-        li.append(box);
+        li.append(pointBody(p, `${key}-${i}`, known));
         ol.append(li);
       });
       sec.append(ol);
