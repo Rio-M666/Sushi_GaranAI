@@ -91,6 +91,16 @@ class WebCollapsibleTest(unittest.TestCase):
         self.assertIn("detail.hidden = true", js)
 
 
+class WebTraceTest(unittest.TestCase):
+    """調査中のトレース表示は、log イベントの action と、fetch の new_refs(実際の ref_id)を使う."""
+
+    def test_trace_reads_action_and_new_refs(self) -> None:
+        js = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("addTrace(ev)", js)
+        self.assertIn("ev.new_refs", js)
+        self.assertNotIn("累計", js)  # 出典番号を文面の「累計 N件」から推測しない
+
+
 class ModeLabelsTest(unittest.TestCase):
     """画面が /presets から読む見出しの形が変わっていないこと."""
 

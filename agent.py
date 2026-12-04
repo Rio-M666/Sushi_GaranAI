@@ -585,6 +585,8 @@ def run_company_agent(
 
     契約 (Plan.md §4.2):
         - 途中イベント: {"type": "log", "step": int, "action": str, "message": str}
+          action が "fetch" で検索に成功したときは "new_refs": list[int]（新しく付いた ref_id）と
+          "total_refs": int（累計の出典数）も付ける
         - 最終イベント: {"type": "result", "mode": str, "company": str, "data": dict, "sources": list}
     """
     _load_dotenv_if_available()
@@ -745,11 +747,15 @@ def run_company_agent(
                     )
                     continue
 
+                known_before = set(registry.ref_ids)
                 formatted_tool_output, new_count = registry.format_articles_for_llm(raw_articles)
                 yield {
                     "type": "log",
                     "step": step,
                     "action": "fetch",
+                    # 画面側で新しく付いた出典番号を表示するための実際の ref_id（文面から推測させない）
+                    "new_refs": [r for r in registry.ref_ids if r not in known_before],
+                    "total_refs": registry.count,
                     "message": (
                         f"『{query}』から {len(raw_articles)}件取得"
                         f"（新規出典 {new_count}件 / 累計 {registry.count}件）"

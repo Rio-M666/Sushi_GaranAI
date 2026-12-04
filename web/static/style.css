@@ -8,6 +8,7 @@
   --placeholder: #8C877C;
   --accent: #B3381F;
   --display: 'Dela Gothic One', 'Hiragino Sans', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --pad: 28px;
 }
 body[data-mode="student"] { --accent: #2D4C9C; }
@@ -83,11 +84,20 @@ h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--accent); }
 .go button:not(:disabled):active { transform: translateX(4px); }
 .go button:disabled { color: var(--placeholder); }
 
-.logs { list-style: none; margin: 52px 0 0; padding: 0; display: flex; flex-direction: column; gap: 22px; }
-.logs li { display: flex; gap: 14px; align-items: baseline; }
-.logs .step { min-width: 12px; font-size: 12px; font-weight: 700; color: var(--muted); }
-.logs .msg { font-size: 14px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; transition: font-size .25s, color .25s; }
-.logs li.now .msg { font-size: 17px; color: var(--ink); animation: pulse 1.3s ease-in-out infinite; }
+/* 調査中のトレース表示：経過時間 / 行動の種類 / 内容 の3列を等幅フォントでそろえる */
+.trace-meta { margin: 10px 0 0; font-family: var(--mono); font-size: 12px; color: var(--muted); white-space: pre; font-variant-numeric: tabular-nums; }
+.trace { list-style: none; margin: 44px 0 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.trace li { display: grid; grid-template-columns: 6ch 6ch minmax(0, 1fr); column-gap: 12px; align-items: baseline; font-family: var(--mono); font-size: 11px; color: var(--muted); transition: color .3s; }
+.trace .t { text-align: right; font-variant-numeric: tabular-nums; }
+.trace .m { font-family: 'Zen Kaku Gothic New', 'Hiragino Sans', sans-serif; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.trace .call { font-family: var(--mono); font-size: 13px; }
+.trace .note { margin-left: 10px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.trace .refs { margin-left: 12px; }
+.trace .refs .n { display: inline-block; margin-left: 7px; font-family: var(--mono); font-size: 13px; color: var(--accent); }
+.trace li.now { color: var(--ink); }
+.trace li.now .a { color: var(--accent); font-weight: 500; }
+.trace li.now .m::after { content: ''; display: inline-block; width: .5em; height: 1.1em; margin-left: 4px; vertical-align: -0.2em; background: var(--accent); animation: caret 1s steps(1) infinite; }
+@keyframes caret { 50% { opacity: 0; } }
 .bottom { margin-top: auto; padding-top: 36px; }
 .quiet { min-height: 44px; font-size: 15px; font-weight: 700; color: var(--sub); }
 
@@ -124,14 +134,13 @@ h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--accent); }
 
 .rise { opacity: 0; animation: rise .5s ease-out forwards; }
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-@keyframes pulse { 50% { opacity: .4; } }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
   .lane { animation: none; flex-wrap: wrap; width: auto; }
   .lane button[data-copy] { display: none; }
   .rise { opacity: 1; animation: none; }
-  .logs li.now .msg { animation: none; }
+  .trace li.now .m::after { animation: none; }
   .points .detail { animation: none; }
   .points .chev { transition: none; }
 }

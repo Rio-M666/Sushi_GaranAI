@@ -103,6 +103,7 @@
   // ---- 調査（/analyze の SSE） ------------------------------------------
   function closeStream() {
     if (state.es) { state.es.close(); state.es = null; }
+    stopTrace();
   }
 
   function run() {
@@ -112,7 +113,7 @@
     show('running');
     $('run-label').textContent = `${MODE_NAMES[state.mode]}の立場で調べています`;
     setName($('run-company'), company);
-    $('logs').replaceChildren();
+    startTrace();
 
     const mode = state.mode;
     const url = `/analyze?company=${encodeURIComponent(company)}&mode=${encodeURIComponent(mode)}`;
@@ -125,9 +126,9 @@
       let ev;
       try { ev = JSON.parse(e.data); } catch { return; }
       if (ev.type === 'log') {
-        addLog(ev.step, ev.message);
+        addTrace(ev);
       } else if (ev.type === 'error') {
-        addLog('', 'エラーが起きたため、取得できた分でまとめます');
+        addTrace({ action: 'error', message: 'エラーが起きたため、取得できた分でまとめます' });
       } else if (ev.type === 'result') {
         finished = true;
         closeStream();
@@ -141,12 +142,117 @@
     };
   }
 
-  function addLog(step, message) {
+  // ---- 調査中のトレース表示 ----------------------------------------------
+  // agent.py のログ（action と message）を読み取り、経過時間・行動の種類・ツール呼び出し・
+  // 新しく付いた出典番号として1行ずつ見せる。読み取れない文はそのまま表示する。
+  // 記事の本文や見出しはここには出さない（GaranAI の利用ルール）。出すのは検索語・件数・出典番号だけ。
+  const ACTION_NAMES = { think: 'think', search: 'search', fetch: 'fetch', synthesize: 'synth', error: 'error' };
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const trace = { start: 0, total: 0, clock: null, typing: null };
+
+  function startTrace() {
+    stopTrace();
+    trace.start = performance.now();
+    trace.total = 0;
+    $('logs').replaceChildren();
+    updateTraceMeta();
+    trace.clock = setInterval(updateTraceMeta, 100);
+  }
+
+  function stopTrace() {
+    clearInterval(trace.clock);
+    trace.clock = null;
+    finishTyping();
+  }
+
+  function elapsed() {
+    return `${((performance.now() - trace.start) / 1000).toFixed(1)}s`;
+  }
+
+  function updateTraceMeta() {
+    $('trace-meta').textContent = `${elapsed()}   出典 ${trace.total}件`;
+  }
+
+  // ev は /analyze の log イベント: { action, message, new_refs?, total_refs? }
+  function addTrace(ev) {
+    finishTyping();
+    const { action } = ev;
     const logs = $('logs');
     logs.querySelectorAll('li.now').forEach((li) => li.classList.remove('now'));
     const li = el('li', 'rise now');
-    li.append(el('span', 'step', step == null ? '' : String(step)), el('span', 'msg', message || ''));
+    const body = el('span', 'm');
+    li.append(el('span', 't', elapsed()), el('span', 'a', ACTION_NAMES[action] || String(action || '')), body);
     logs.append(li);
+    describeTrace(body, ev, String(ev.message || ''));
+  }
+
+  function describeTrace(body, ev, msg) {
+    const { action } = ev;
+    let m;
+    // 「GaranAI検索: 『トヨタ 決算』（2026-01-01以降）」→ search_garanai("トヨタ 決算") を打ち込むように表示
+    if (action === 'search' && (m = msg.match(/『(.+?)』(.*)$/))) {
+      const code = el('code', 'call');
+      body.append(code);
+      const note = m[2].replace(/[（）()]/g, '').trim();
+      if (note) body.append(el('span', 'note', note));
+      typeInto(code, `search_garanai("${m[1]}")`);
+      return;
+    }
+    // 取得: 件数と、新しく付いた出典番号（サーバーが送る実際の ref_id）を出す。文面から番号は推測しない
+    if (action === 'fetch' && Array.isArray(ev.new_refs)) {
+      m = msg.match(/(\d+)件取得/);
+      if (m) body.append(el('span', '', `${m[1]}件`));
+      const ids = ev.new_refs.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+      if (ids.length) {
+        const refs = el('span', 'refs', '出典');
+        ids.forEach((n, i) => {
+          const num = el('span', 'n rise', String(n));
+          num.style.animationDelay = `${(i * 0.12).toFixed(2)}s`;
+          refs.append(num);
+        });
+        body.append(refs);
+      }
+      const total = Number(ev.total_refs);
+      trace.total = Number.isFinite(total) ? Math.max(trace.total, total) : trace.total + ids.length;
+      updateTraceMeta();
+      return;
+    }
+    // 「…（検索方針を判断: Step 1/4）」→ 検索の方針を決めています step 1/4
+    if (action === 'think' && (m = msg.match(/Step\s*(\d+)\s*\/\s*(\d+)/))) {
+      body.append(document.createTextNode('検索の方針を決めています'), el('span', 'note', `step ${m[1]}/${m[2]}`));
+      return;
+    }
+    // 「片側の視点に偏らないよう、反対側の観点…の追加検索を指示します。」→ 短く言い換える
+    if (action === 'think' && msg.includes('反対側の観点')) {
+      body.textContent = '反対側の観点も調べます';
+      return;
+    }
+    // 「収集した一次報道 7件をもとに…生成中...」→ 出典7件からレポートを書いています
+    if (action === 'synthesize' && (m = msg.match(/(\d+)件をもとに/))) {
+      body.textContent = `出典${m[1]}件からレポートを書いています`;
+      return;
+    }
+    body.textContent = msg.replace(/(\.{3}|…)$/, '');
+  }
+
+  function typeInto(node, text) {
+    if (reduceMotion) { node.textContent = text; return; }
+    const chars = [...text];
+    let i = 0;
+    node.textContent = '';
+    const timer = setInterval(() => {
+      i += 1;
+      node.textContent = chars.slice(0, i).join('');
+      if (i >= chars.length) finishTyping();
+    }, 28);
+    trace.typing = { node, text, timer };
+  }
+
+  function finishTyping() {
+    if (!trace.typing) return;
+    clearInterval(trace.typing.timer);
+    trace.typing.node.textContent = trace.typing.text;
+    trace.typing = null;
   }
 
   $('stop').addEventListener('click', () => { closeStream(); show('start'); input.focus(); });
