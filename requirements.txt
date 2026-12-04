@@ -1,0 +1,8 @@
+# Backend B
+httpx>=0.27
+python-dotenv>=1.0
+fastapi>=0.110
+uvicorn[standard]>=0.29
+# Backend A / UI
+litellm>=1.40
+streamlit>=1.35
