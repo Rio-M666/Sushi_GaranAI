@@ -496,6 +496,42 @@ class TestRunCompanyAgent(unittest.TestCase):
         self.assertEqual(len(result["sources"]), 1)
         self.assertIn("為替リスク", result["data"]["summary"])
 
+    def test_llm_error_reports_api_failure_instead_of_no_articles(self) -> None:
+        """Step 1 の LLM 呼び出しが失敗したとき、0件誤認ではなく LLM エラーとして返すこと."""
+        def failing_completion(**kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("402 PaymentRequiredError: credits depleted")
+
+        events = list(
+            run_company_agent(
+                "トヨタ自動車",
+                mode="investor",
+                max_steps=4,
+                search_fn=lambda query, date_from=None, limit=5: [],
+                completion_fn=failing_completion,
+            )
+        )
+        result = [e for e in events if e["type"] == "result"][0]
+        self.assertEqual(result["sources"], [])
+        self.assertIn("LLM API", result["data"]["summary"])
+        self.assertIn("402 PaymentRequiredError", result["data"]["action_items"][0]["detail"])
+
+    def test_nested_json_inside_code_fence(self) -> None:
+        """ネストした JSON オブジェクトを含むコードフェンスが正しく抽出できること."""
+        fenced_nested = (
+            "出力します:\n```json\n"
+            '{"summary": "ネスト要約 [1]", '
+            '"positive_points": [{"title": "強み", "detail": "詳細 [1]", "refs": [1]}], '
+            '"negative_points": [], '
+            '"action_items": [{"title": "注目", "detail": "確認点 [1]", "refs": [1]}]}\n'
+            "```\n以上です。"
+        )
+        parsed = parse_and_normalize_report(
+            fenced_nested, company="テスト社", mode="investor", valid_ref_ids={1}
+        )
+        self.assertEqual(parsed["summary"], "ネスト要約 [1]")
+        self.assertEqual(len(parsed["positive_points"]), 1)
+        self.assertEqual(parsed["positive_points"][0]["refs"], [1])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,18 +38,22 @@ def _load_dotenv_if_available() -> None:
     _ENV_LOADED = True
     try:
         from dotenv import load_dotenv  # type: ignore[import-not-found]
-
-        load_dotenv()
-    except Exception:
-        pass
+    except ImportError:
+        return
+    load_dotenv()
 
 
 def _resolve_search_fn(search_fn: SearchFn | None) -> SearchFn:
     """検索関数を解決する（未指定時は Backend B の garanai_client.search_garanai を遅延インポート）."""
     if search_fn is not None:
         return search_fn
-    from garanai_client import search_garanai  # type: ignore[import-not-found]
-
+    try:
+        from garanai_client import search_garanai  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise ImportError(
+            "Backend B の `garanai_client.py` が見つかりません。"
+            "結合前に単体テストする場合は `search_fn=` を渡してください。"
+        ) from exc
     return search_garanai
 
 
@@ -184,8 +188,20 @@ def _default_completion(
     response_format: dict[str, Any] | None = None,
     temperature: float = 0.2,
 ) -> Any:
-    """litellm（優先）または openai SDK でチャット補完を実行する."""
+    """litellm（優先）または openai SDK でチャット補完を実行する.
+
+    OpenAI 互換のカスタムエンドポイント（ai& https://api.aiand.com/v1 等）を使う場合は
+    `LLM_API_BASE`（または `OPENAI_BASE_URL`）と `LLM_API_KEY`（または `AIAND_API_KEY` / `OPENAI_API_KEY`）
+    を設定するだけで、`LLM_MODEL=moonshotai/kimi-k3` のようなモデル ID をそのまま呼び出せる。
+    """
     _load_dotenv_if_available()
+
+    api_base = (os.getenv("LLM_API_BASE") or os.getenv("OPENAI_BASE_URL") or "").strip() or None
+    api_key = (
+        os.getenv("LLM_API_KEY")
+        or os.getenv("AIAND_API_KEY")
+        or ""
+    ).strip() or None
 
     kwargs: dict[str, Any] = {
         "model": model,
@@ -202,15 +218,33 @@ def _default_completion(
     try:
         import litellm  # type: ignore[import-not-found]
 
-        return litellm.completion(drop_params=True, **kwargs)
+        litellm_kwargs = dict(kwargs)
+        if api_base:
+            litellm_kwargs["api_base"] = api_base
+            # ai& 等の OpenAI 互換エンドポイントで "moonshotai/kimi-k3" のように "/" を含むモデル ID を
+            # プロバイダ名と誤認されないよう、未指定時は custom_llm_provider="openai" を補完する
+            if not model.startswith(("openai/", "anthropic/", "gemini/", "deepseek/", "openrouter/")):
+                litellm_kwargs["custom_llm_provider"] = "openai"
+        if api_key:
+            litellm_kwargs["api_key"] = api_key
+        return litellm.completion(drop_params=True, **litellm_kwargs)
     except ImportError:
         pass
 
     try:
         from openai import OpenAI  # type: ignore[import-not-found]
 
-        client = OpenAI()
-        return client.chat.completions.create(**kwargs)
+        client_kwargs: dict[str, Any] = {}
+        if api_base:
+            client_kwargs["base_url"] = api_base
+        if api_key:
+            client_kwargs["api_key"] = api_key
+        client = OpenAI(**client_kwargs)
+        # litellm 形式の "openai/model" プレフィックスを OpenAI SDK 向けに除去
+        sdk_kwargs = dict(kwargs)
+        if sdk_kwargs["model"].startswith("openai/"):
+            sdk_kwargs["model"] = sdk_kwargs["model"][len("openai/") :]
+        return client.chat.completions.create(**sdk_kwargs)
     except ImportError as exc:
         raise RuntimeError(
             "LLM クライアントが見つかりません。`pip install litellm` または `pip install openai` を実行してください。"
@@ -288,8 +322,8 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     except Exception:
         pass
 
-    # 2. Markdown コードフェンス ```json ... ``` または ``` ... ``` を抽出
-    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    # 2. Markdown コードフェンス ```json ... ``` または ``` ... ``` を抽出（ネスト JSON 対応のため貪欲マッチ）
+    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
     if fence_match:
         try:
             parsed = json.loads(fence_match.group(1))
@@ -465,6 +499,31 @@ def _build_empty_result_data(company: str, mode: str) -> dict[str, Any]:
     }
 
 
+def _build_llm_error_result_data(company: str, error_detail: str) -> dict[str, Any]:
+    """LLM API エラーで検索を実行できなかった場合に原因を正直に返すためのデータ."""
+    short_err = re.sub(r"\s+", " ", (error_detail or "").strip())
+    if len(short_err) > 180:
+        short_err = short_err[:180] + "..."
+    return {
+        "summary": (
+            f"「{company}」の分析中に LLM API の呼び出しでエラーが発生したため、"
+            "検索・分析を完了できませんでした。"
+        ),
+        "positive_points": [],
+        "negative_points": [],
+        "action_items": [
+            {
+                "title": "LLM の API キー・モデル設定・残高を確認",
+                "detail": (
+                    f".env の LLM_MODEL / API キー / エンドポイント設定またはクレジット残高を確認して再実行してください。"
+                    f"（詳細: {short_err}）"
+                ),
+                "refs": [],
+            }
+        ],
+    }
+
+
 def _call_synthesis_completion(
     completion_fn: CompletionFn,
     *,
@@ -560,6 +619,7 @@ def run_company_agent(
     ]
 
     last_step = 0
+    llm_loop_error: str | None = None
     for step in range(1, effective_max_steps + 1):
         last_step = step
         yield {
@@ -580,6 +640,7 @@ def run_company_agent(
                 temperature=resolved_temperature,
             )
         except Exception as exc:
+            llm_loop_error = str(exc)
             yield {
                 "type": "log",
                 "step": step,
@@ -709,8 +770,24 @@ def run_company_agent(
 
         break
 
-    # 検索結果が0件だった場合はハルシネーションを防ぎ正直に返す
+    # 検索結果が0件だった場合（LLMエラーによる中断と通常の0件を明確に分けて返す）
     if registry.count == 0:
+        if llm_loop_error and not executed_queries:
+            yield {
+                "type": "log",
+                "step": last_step + 1,
+                "action": "synthesize",
+                "message": "LLM API エラーにより検索を実行できなかったため、エラー情報を返却します。",
+            }
+            yield {
+                "type": "result",
+                "mode": normalized_mode,
+                "company": target_company,
+                "data": _build_llm_error_result_data(target_company, llm_loop_error),
+                "sources": [],
+            }
+            return
+
         yield {
             "type": "log",
             "step": last_step + 1,
