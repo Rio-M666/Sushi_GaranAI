@@ -5,13 +5,23 @@ from __future__ import annotations
 import importlib.util
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from furigana import KYOIKU_KANJI, is_hard, ruby_segments, split_okurigana, to_hiragana
+import furigana
+from furigana import (
+    KYOIKU_KANJI,
+    FuriganaBusy,
+    is_hard,
+    ruby_segments,
+    ruby_segments_many,
+    split_okurigana,
+    to_hiragana,
+)
 
 HAS_FUGASHI = importlib.util.find_spec("fugashi") is not None and importlib.util.find_spec("unidic_lite") is not None
 
@@ -67,6 +77,34 @@ class RubySegmentsTest(unittest.TestCase):
 
     def test_text_without_kanji_has_no_ruby(self) -> None:
         self.assertEqual(ruby_segments("トヨタ"), [{"text": "トヨタ"}])
+
+    def test_words_with_long_vowel_mark_join_back(self) -> None:
+        # 長音「ー」を含む語でも区切りは壊れない
+        for text in ["コーヒー豆を買う", "ソフトバンクグループの決算", "スーパーで見る"]:
+            with self.subTest(text=text):
+                segs = ruby_segments(text)
+                self.assertEqual("".join(seg["text"] for seg in segs), text)
+        rubies = {seg["text"]: seg["ruby"] for seg in ruby_segments("コーヒー豆を買う") if "ruby" in seg}
+        self.assertEqual(rubies["豆"], "まめ")
+
+    def test_parallel_calls_give_the_same_result(self) -> None:
+        # 解析器はロックで1つずつ使うので、同時に呼んでも結果は変わらない
+        text = "トヨタ自動車は全固体電池の量産に向けて設備投資を決めた。懸念点も調べる。"
+        expected = ruby_segments(text)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(lambda _: ruby_segments(text), range(32)))
+        self.assertTrue(all(r == expected for r in results))
+
+    def test_raises_busy_when_the_tagger_is_in_use_too_long(self) -> None:
+        acquired = furigana._TAGGER_LOCK.acquire(timeout=5)
+        self.assertTrue(acquired)
+        try:
+            with self.assertRaises(FuriganaBusy):
+                ruby_segments_many(["漢字"], timeout=0.01)
+            # 漢字がない文は解析器を使わないので、待たずに返る
+            self.assertEqual(ruby_segments_many(["かな"], timeout=0.01), [[{"text": "かな"}]])
+        finally:
+            furigana._TAGGER_LOCK.release()
 
 
 if __name__ == "__main__":

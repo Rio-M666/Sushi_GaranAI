@@ -123,8 +123,23 @@ class RubyApiTest(unittest.TestCase):
         self.assertEqual(second, [{"text": "トヨタ"}])
 
     def test_rejects_too_many_characters(self) -> None:
-        res = self.client.post("/ruby", json={"texts": ["漢" * 10001, "字" * 10000]})
+        half = api.RUBY_MAX_CHARS // 2
+        res = self.client.post("/ruby", json={"texts": ["漢" * half, "字" * (half + 1)]})
         self.assertEqual(res.status_code, 413)
+
+    def test_returns_503_with_retry_after_when_busy(self) -> None:
+        import furigana
+
+        original = furigana.BUSY_TIMEOUT
+        furigana.BUSY_TIMEOUT = 0.01
+        self.assertTrue(furigana._TAGGER_LOCK.acquire(timeout=5))
+        try:
+            res = self.client.post("/ruby", json={"texts": ["漢字"]})
+        finally:
+            furigana._TAGGER_LOCK.release()
+            furigana.BUSY_TIMEOUT = original
+        self.assertEqual(res.status_code, 503)
+        self.assertEqual(res.headers["retry-after"], "2")
 
     def test_rejects_too_many_texts(self) -> None:
         res = self.client.post("/ruby", json={"texts": ["a"] * 201})

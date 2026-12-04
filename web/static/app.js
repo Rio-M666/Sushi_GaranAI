@@ -410,7 +410,7 @@
   const RUBY_SKIP = '#sources-block, rt, input, textarea, svg';
   const RUBY_LEVELS = ['none', 'hard', 'all'];
   const RUBY_MAX_TEXTS = 200;
-  const RUBY_MAX_CHARS = 20000;
+  const RUBY_MAX_CHARS = 8000; // api.py の RUBY_MAX_CHARS と同じ
   const reading = { ruby: 'none', level: 'hard', size: 'normal' }; // level: ふりがなを付けるときの段階
   const rubyCache = new Map();
   const rubySources = new WeakMap(); // ふりがなを付けた span → 元の文字
@@ -476,7 +476,12 @@
     }
     if (batch.length) batches.push(batch);
     for (const b of batches) {
-      const res = await fetch('/ruby', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ texts: b }) });
+      const send = () => fetch('/ruby', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ texts: b }) });
+      let res = await send();
+      if (res.status === 503 && res.headers.get('Retry-After')) { // 混み合っているときは1回だけ待って再試行
+        await new Promise((r) => setTimeout(r, 2000));
+        res = await send();
+      }
       if (!res.ok) throw new Error(`/ruby ${res.status}`);
       const body = await res.json();
       b.forEach((t, i) => { if (Array.isArray(body.results?.[i])) rubyCache.set(t, body.results[i]); });
