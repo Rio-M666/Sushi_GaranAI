@@ -81,6 +81,16 @@ class WebSafetyTest(unittest.TestCase):
             self.assertNotIn(sink, code, f"サーバーの文字列は textContent で入れる: {sink}")
 
 
+class WebCollapsibleTest(unittest.TestCase):
+    """結果の各項目は見出しだけを先に見せ、タップで説明を開く(開閉状態を支援技術に伝える)."""
+
+    def test_points_start_collapsed_with_aria(self) -> None:
+        js = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("setAttribute('aria-expanded', 'false')", js)
+        self.assertIn("setAttribute('aria-controls'", js)
+        self.assertIn("detail.hidden = true", js)
+
+
 class ModeLabelsTest(unittest.TestCase):
     """画面が /presets から読む見出しの形が変わっていないこと."""
 
