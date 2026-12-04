@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
 import sys
 import unittest
@@ -99,6 +100,44 @@ class WebTraceTest(unittest.TestCase):
         self.assertIn("addTrace(ev)", js)
         self.assertIn("ev.new_refs", js)
         self.assertNotIn("累計", js)  # 出典番号を文面の「累計 N件」から推測しない
+
+
+HAS_FUGASHI = importlib.util.find_spec("fugashi") is not None and importlib.util.find_spec("unidic_lite") is not None
+
+
+@unittest.skipUnless(HAS_FUGASHI, "fugashi と unidic-lite が必要")
+class RubyApiTest(unittest.TestCase):
+    """POST /ruby（ふりがな）."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.client = TestClient(api.app)
+
+    def test_returns_segments_with_readings(self) -> None:
+        res = self.client.post("/ruby", json={"texts": ["懸念点を調べる", "トヨタ"]})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.headers["cache-control"], "no-store")
+        first, second = res.json()["results"]
+        self.assertEqual("".join(seg["text"] for seg in first), "懸念点を調べる")
+        self.assertIn({"text": "懸念", "ruby": "けねん", "hard": True}, first)
+        self.assertEqual(second, [{"text": "トヨタ"}])
+
+    def test_rejects_too_many_characters(self) -> None:
+        res = self.client.post("/ruby", json={"texts": ["漢" * 10001, "字" * 10000]})
+        self.assertEqual(res.status_code, 413)
+
+    def test_rejects_too_many_texts(self) -> None:
+        res = self.client.post("/ruby", json={"texts": ["a"] * 201})
+        self.assertEqual(res.status_code, 422)
+
+
+class ReadingSettingsTest(unittest.TestCase):
+    """ふりがなは <ruby> 要素として組み立て、出典の見出しには付けない."""
+
+    def test_ruby_is_built_with_elements_and_skips_sources(self) -> None:
+        js = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("document.createElement('ruby')", js)
+        self.assertIn("#sources-block", js.split("const RUBY_SKIP")[1].split("\n")[0])
 
 
 class ModeLabelsTest(unittest.TestCase):

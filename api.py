@@ -10,6 +10,7 @@
     GET /health                              動作モード確認
     GET /presets                             デモ用プリセット企業 + モード別表示ラベル
     GET /analyze?company=トヨタ&mode=investor  エージェント実行(SSE)
+    POST /ruby  {"texts": [...]}             画面の文字にふりがなを付けるための読み(furigana.py)
 
 /analyze の SSE は agent.run_company_agent の yield をそのまま 1 イベント = 1 行の
 ``data: {json}`` で流す。最後に result(エラー時は error → result)が届いたら終了。
@@ -35,8 +36,9 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 from garanai_client import _config, int_env, make_search_fn
 from schemas import MODE_LABELS, MODES, empty_result
@@ -130,6 +132,37 @@ def presets() -> dict[str, Any]:
     from mock_data import DEMO_COMPANIES
 
     return {"companies": DEMO_COMPANIES, "labels": MODE_LABELS}
+
+
+# ---------------------------------------------------------------------------
+# ふりがな(Web 画面の「読みやすさ」設定)
+# ---------------------------------------------------------------------------
+
+RUBY_MAX_TEXTS = 200
+RUBY_MAX_CHARS = 20000
+
+
+class RubyRequest(BaseModel):
+    texts: list[str] = Field(..., max_length=RUBY_MAX_TEXTS)
+
+
+@app.post("/ruby")
+def ruby(req: RubyRequest) -> JSONResponse:
+    """画面に出している文字(分析結果・見出し)を区切り、漢字の部分に読みを付けて返す.
+
+    返す形: {"results": [[{"text": "調", "ruby": "しら", "hard": false}, {"text": "べる"}], ...]}
+    hard は小学校で習わない漢字を含むか。どこまで読みを出すかは画面側で選ぶ。
+    """
+    if sum(len(t) for t in req.texts) > RUBY_MAX_CHARS:
+        raise HTTPException(413, f"文字数が多すぎます(合計 {RUBY_MAX_CHARS} 文字まで)")
+    try:
+        from furigana import ruby_segments
+
+        results = [ruby_segments(t) for t in req.texts]
+    except ImportError:
+        raise HTTPException(503, "ふりがなには fugashi と unidic-lite が必要です(pip install -r requirements.txt)") from None
+    # 分析結果の文字を含むので保存させない
+    return JSONResponse({"results": results}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/analyze")

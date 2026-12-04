@@ -44,6 +44,26 @@ a { color: inherit; }
 
 header { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
 .logo { font-family: var(--display); font-size: 16px; }
+.head-mode { font-size: 15px; font-weight: 700; color: var(--accent); }
+
+/* 読みやすさ：結果のすぐ上に控えめな1行。押されているものだけアクセント色にする */
+.tools { margin-top: 18px; }
+.tool-row { display: flex; flex-wrap: wrap; gap: 0 22px; }
+.tool-row.sub { margin-top: -6px; }
+.tool { min-height: 44px; font-size: 14px; color: var(--muted); white-space: nowrap; transition: color .2s; }
+.tool[aria-pressed="true"] { color: var(--accent); font-weight: 700; }
+.tool-row.sub .tool { font-size: 13px; }
+.tool-note { margin: 0; font-size: 13px; color: var(--accent); }
+.tool-note:empty { display: none; }
+
+/* ふりがな：読みは本文の半分の大きさ。付けたときは行間を広げて上の行とぶつからないようにする */
+ruby, rt { ruby-align: center; } /* 読みが長くても漢字の間を空けない（読みが左右にはみ出す） */
+rt { font-family: 'Zen Kaku Gothic New', 'Hiragino Sans', sans-serif; font-size: .5em; font-weight: 500; letter-spacing: 0; }
+body:is([data-ruby="hard"], [data-ruby="all"]) :is(.lead, .hint, .label, h2, .summary, .basis, .points .title, .points .plain, .points .detail) { line-height: 2.2; }
+body:is([data-ruby="hard"], [data-ruby="all"]) h1 { line-height: 1.7; }
+
+/* 大きな文字：本文を同じ比率で大きくする（ヘッダーはそのまま） */
+body.large :is(main, .foot) { zoom: 1.2; }
 
 .modes { display: flex; gap: 20px; }
 .mode { min-height: 44px; font-size: 15px; color: var(--muted); transition: color .2s; }

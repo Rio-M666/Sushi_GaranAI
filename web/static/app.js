@@ -56,19 +56,21 @@
   function show(screen) {
     state.screen = screen;
     for (const id of ['start', 'running', 'result']) $(id).hidden = id !== screen;
-    $('top-modes').hidden = screen === 'start';
+    if (screen !== 'result') stopSpeaking();
+    // ヘッダーには選んだ立場の名前だけを出す（ここでは切り替えない）
+    $('head-mode').textContent = MODE_NAMES[state.mode];
+    $('head-mode').hidden = screen === 'start';
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
   // ---- 立場 -------------------------------------------------------------
   function setMode(mode) {
     if (!MODE_NAMES[mode]) return;
-    const changed = mode !== state.mode;
     state.mode = mode;
     document.body.dataset.mode = mode;
     document.querySelectorAll('.mode').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
     $('hint').textContent = HINTS[mode];
-    if (changed && state.screen !== 'start') run();
+    refreshRuby();
   }
   document.querySelectorAll('.mode').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 
@@ -98,6 +100,7 @@
       lane.append(b);
     });
     $('examples').hidden = false;
+    refreshRuby();
   }
 
   // ---- 調査（/analyze の SSE） ------------------------------------------
@@ -110,6 +113,8 @@
     const company = input.value.trim();
     if (!company) return;
     closeStream();
+    rubyCache.clear();
+    state.lastResult = null;
     show('running');
     $('run-label').textContent = `${MODE_NAMES[state.mode]}の立場で調べています`;
     setName($('run-company'), company);
@@ -348,6 +353,7 @@
     const data = ev.data || {};
     const sources = Array.isArray(ev.sources) ? ev.sources : [];
     const known = new Set(sources.map((s) => Number(s.ref_id)));
+    state.lastResult = { ev, L };
 
     setName($('res-company'), ev.company || input.value.trim());
     $('basis').textContent = sources.length ? `${sources.length}件の記事をもとにまとめました` : '';
@@ -389,11 +395,179 @@
       list.append(li);
     });
     $('sources-block').hidden = !sources.length;
+    $('speak').hidden = !canSpeak;
 
     show('result');
+    refreshRuby();
   }
 
+  // ---- 読みやすさ（ふりがな・文字の大きさ・読み上げ） ----------------------------
+  // ふりがなは POST /ruby で「区切りと読み」を受け取り、<ruby> 要素として組み立てる（innerHTML は使わない）。
+  // 出典の見出し（GaranAI の記事そのもの）にはふりがなを付けない。
+  // 読みは表示中の文字の分だけ持ち、新しく調べるときに消す（結果を保存しない）。
+  const KANJI = /[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF々〆ヶ]/;
+  const RUBY_ROOTS = ['head', 'start', 'result'];
+  const RUBY_SKIP = '#sources-block, rt, input, textarea, svg';
+  const RUBY_LEVELS = ['none', 'hard', 'all'];
+  const RUBY_MAX_TEXTS = 200;
+  const RUBY_MAX_CHARS = 20000;
+  const reading = { ruby: 'none', level: 'hard', size: 'normal' }; // level: ふりがなを付けるときの段階
+  const rubyCache = new Map();
+  const rubySources = new WeakMap(); // ふりがなを付けた span → 元の文字
+  let rubyGen = 0;
+  let rubyTimer = null;
+
+  // 設定（ふりがなの段階・文字の大きさ）だけをブラウザに残す。分析結果は残さない
+  function loadReading() {
+    try {
+      const saved = JSON.parse(localStorage.getItem('garanscope.reading') || '{}');
+      if (saved && RUBY_LEVELS.includes(saved.ruby)) reading.ruby = saved.ruby;
+      if (saved && (saved.level === 'hard' || saved.level === 'all')) reading.level = saved.level;
+      if (saved && saved.size === 'large') reading.size = 'large';
+    } catch { /* 保存できない環境では毎回ふつうの表示 */ }
+  }
+
+  function setReading(patch) {
+    Object.assign(reading, patch);
+    try { localStorage.setItem('garanscope.reading', JSON.stringify(reading)); } catch { /* 保存できなくても動く */ }
+    document.body.dataset.ruby = reading.ruby;
+    document.body.classList.toggle('large', reading.size === 'large');
+    $('ruby-toggle').setAttribute('aria-pressed', String(reading.ruby !== 'none'));
+    $('ruby-levels').hidden = reading.ruby === 'none';
+    document.querySelectorAll('#ruby-levels [data-ruby]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.ruby === reading.ruby)));
+    $('size-toggle').setAttribute('aria-pressed', String(reading.size === 'large'));
+    $('ruby-hint').textContent = '';
+    refreshRuby();
+  }
+
+  // 画面の文字を書き換えたあとに呼ぶ。続けて呼ばれても1回にまとめる
+  function refreshRuby() {
+    clearTimeout(rubyTimer);
+    rubyTimer = setTimeout(applyRuby, 0);
+  }
+
+  function clearRuby() {
+    document.querySelectorAll('span.rb').forEach((wrap) => wrap.replaceWith(document.createTextNode(rubySources.get(wrap) ?? '')));
+  }
+
+  function collectTextNodes() {
+    const nodes = [];
+    for (const id of RUBY_ROOTS) {
+      const walker = document.createTreeWalker($(id), NodeFilter.SHOW_TEXT, {
+        acceptNode: (n) => (KANJI.test(n.data) && !n.parentElement.closest(RUBY_SKIP) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
+      });
+      while (walker.nextNode()) nodes.push(walker.currentNode);
+    }
+    return nodes;
+  }
+
+  async function fetchRuby(texts) {
+    const batches = [];
+    let batch = [];
+    let chars = 0;
+    for (const t of texts) {
+      if (batch.length && (batch.length >= RUBY_MAX_TEXTS || chars + t.length > RUBY_MAX_CHARS)) {
+        batches.push(batch);
+        batch = [];
+        chars = 0;
+      }
+      batch.push(t);
+      chars += t.length;
+    }
+    if (batch.length) batches.push(batch);
+    for (const b of batches) {
+      const res = await fetch('/ruby', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ texts: b }) });
+      if (!res.ok) throw new Error(`/ruby ${res.status}`);
+      const body = await res.json();
+      b.forEach((t, i) => { if (Array.isArray(body.results?.[i])) rubyCache.set(t, body.results[i]); });
+    }
+  }
+
+  async function applyRuby() {
+    const gen = ++rubyGen;
+    clearRuby();
+    if (reading.ruby === 'none') return;
+    const nodes = collectTextNodes();
+    const need = [...new Set(nodes.map((n) => n.data))].filter((t) => !rubyCache.has(t) && t.length <= RUBY_MAX_CHARS);
+    try {
+      if (need.length) await fetchRuby(need);
+    } catch (err) {
+      console.warn('ふりがなを取得できませんでした', err);
+      if (gen === rubyGen) $('ruby-hint').textContent = 'ふりがなを付けられませんでした。時間をおいて、もう一度お試しください。';
+      return;
+    }
+    if (gen !== rubyGen) return; // 待っている間に設定や画面が変わった
+    for (const node of nodes) {
+      const segs = rubyCache.get(node.data);
+      if (!segs || !node.isConnected) continue;
+      const wrap = el('span', 'rb');
+      rubySources.set(wrap, node.data);
+      for (const seg of segs) {
+        const text = String(seg.text ?? '');
+        if (seg.ruby && (reading.ruby === 'all' || seg.hard)) {
+          const r = document.createElement('ruby');
+          r.append(document.createTextNode(text), el('rt', '', String(seg.ruby)));
+          wrap.append(r);
+        } else {
+          wrap.append(document.createTextNode(text));
+        }
+      }
+      node.replaceWith(wrap);
+    }
+  }
+
+  // 読み上げ: ブラウザの音声合成で、会社名・要約・各区分の見出しを読む（出典番号は読まない）
+  const canSpeak = 'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
+
+  function speechText() {
+    if (!state.lastResult) return '';
+    const { ev, L } = state.lastResult;
+    const data = ev.data || {};
+    const clean = (t) => String(t || '').replace(/\s*\[\d+\]/g, '').replace(/[。．.\s]+$/, '').trim();
+    const parts = [clean(ev.company), clean(L.summary), clean(data.summary)];
+    for (const [key] of GROUPS) {
+      const items = Array.isArray(data[key]) ? data[key] : [];
+      if (!items.length) continue;
+      parts.push(clean(L[key]));
+      items.forEach((p, i) => parts.push(`${i + 1}、${clean(p.title)}`));
+    }
+    return parts.filter(Boolean).join('。\n');
+  }
+
+  function setSpeakLabel(on) {
+    const b = $('speak');
+    b.textContent = on ? '読み上げを止める' : '読み上げる';
+    b.setAttribute('aria-pressed', String(on));
+    refreshRuby();
+  }
+
+  function stopSpeaking() {
+    if (canSpeak && (speechSynthesis.speaking || speechSynthesis.pending)) speechSynthesis.cancel();
+    if ($('speak').getAttribute('aria-pressed') === 'true') setSpeakLabel(false);
+  }
+
+  function toggleSpeak() {
+    if (!canSpeak) return;
+    if (speechSynthesis.speaking || speechSynthesis.pending) { stopSpeaking(); return; }
+    const u = new SpeechSynthesisUtterance(speechText());
+    u.lang = 'ja-JP';
+    const voice = speechSynthesis.getVoices().find((v) => (v.lang || '').replace('_', '-').startsWith('ja'));
+    if (voice) u.voice = voice;
+    u.onend = () => setSpeakLabel(false);
+    u.onerror = () => setSpeakLabel(false);
+    speechSynthesis.speak(u);
+    setSpeakLabel(true);
+  }
+
+  // 「ふりがな」を押すと前回の段階で付き、もう一度押すと外れる。段階は付けているときだけ選べる
+  $('ruby-toggle').addEventListener('click', () => setReading({ ruby: reading.ruby === 'none' ? reading.level : 'none' }));
+  document.querySelectorAll('#ruby-levels [data-ruby]').forEach((b) => b.addEventListener('click', () => setReading({ ruby: b.dataset.ruby, level: b.dataset.ruby })));
+  $('size-toggle').addEventListener('click', () => setReading({ size: reading.size === 'large' ? 'normal' : 'large' }));
+  $('speak').addEventListener('click', toggleSpeak);
+
   // ---- 起動時 -----------------------------------------------------------
+  loadReading();
+  setReading({});
   setMode('investor');
   syncInput();
   fetch('/presets')
