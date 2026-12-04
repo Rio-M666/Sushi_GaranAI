@@ -84,18 +84,18 @@ AgentEvent = LogEvent | ResultEvent | ErrorEvent
 
 MODE_LABELS: dict[str, dict[str, str]] = {
     "investor": {
-        "mode_name": "📈 投資家モード",
-        "summary": "企業の現在地サマリー",
-        "positive_points": "強気材料（追い風・成長ドライバー）",
-        "negative_points": "弱気材料（リスク・懸念点）",
-        "action_items": "次の決算・株価の注目ポイント3選",
+        "mode_name": "投資家モード",
+        "summary": "会社の今の状況",
+        "positive_points": "強気の材料（追い風・成長の要因）",
+        "negative_points": "弱気の材料（リスク・懸念点）",
+        "action_items": "次の決算・株価で見ておきたい3つのこと",
     },
     "student": {
-        "mode_name": "🎓 就活生モード",
-        "summary": "ニュースから見る企業の現在地",
-        "positive_points": "公式HPの奥にある強み・注力領域",
-        "negative_points": "知っておくべき課題・逆風のリアル",
-        "action_items": "面接で刺さる「鋭い逆質問」3選",
+        "mode_name": "就活生モード",
+        "summary": "ニュースから見た会社の今",
+        "positive_points": "公式サイトには載りにくい強みと注力分野",
+        "negative_points": "知っておきたい課題と逆風",
+        "action_items": "面接で聞ける逆質問3つ",
     },
 }
 
