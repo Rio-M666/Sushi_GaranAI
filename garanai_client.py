@@ -48,17 +48,16 @@ def _config() -> dict[str, Any]:
     return {
         "use_mock": _env_bool("USE_MOCK", True),
         "raise_errors": _env_bool("GARANAI_RAISE", False),
-        "url": os.getenv("GARANAI_API_URL", "").strip(),
+        "url": (os.getenv("GARANAI_API_URL") or "https://api.garanai.net/v1/rag/search").strip(),
         "api_key": os.getenv("GARANAI_API_KEY", "").strip(),
         # "Authorization" なら "Bearer <key>"、それ以外("x-api-key" 等)ならキーそのまま
         "auth_header": os.getenv("GARANAI_AUTH_HEADER", "Authorization").strip(),
-        "method": os.getenv("GARANAI_HTTP_METHOD", "GET").strip().upper(),
         "timeout": float(os.getenv("GARANAI_TIMEOUT", "15")),
         # OAuth2 client credentials(client_id / client_secret 方式の場合)
         "client_id": os.getenv("GARANAI_CLIENT_ID", "").strip(),
         "client_secret": os.getenv("GARANAI_CLIENT_SECRET", "").strip(),
-        "token_url": os.getenv("GARANAI_TOKEN_URL", "").strip(),
-        "scope": os.getenv("GARANAI_SCOPE", "").strip(),
+        "token_url": (os.getenv("GARANAI_TOKEN_URL") or "https://idcs-47012173cd0e43aa84f5927c17222369.ap-westtokyo-idcs-1.identity.oci.svcl.jp/oauth2/v1/token").strip(),
+        "scope": (os.getenv("GARANAI_SCOPE") or "dep-beta:rag-data-api:call").strip(),
     }
 
 
@@ -93,32 +92,29 @@ def _get_access_token(cfg: dict[str, Any]) -> str:
     return token
 
 
-# リクエストのパラメータ名(API 仕様に合わせて書き換える)
-PARAM_QUERY = os.getenv("GARANAI_PARAM_QUERY", "query")
-PARAM_DATE_FROM = os.getenv("GARANAI_PARAM_DATE_FROM", "date_from")
-PARAM_LIMIT = os.getenv("GARANAI_PARAM_LIMIT", "limit")
-
 # レスポンス中の記事配列が入っていそうなキー(先頭から順に探す。ネストも可)
-LIST_KEYS = ("results", "articles", "items", "documents", "data", "hits", "chunks", "records")
+LIST_KEYS = ("r", "results", "articles", "items", "documents", "data", "hits", "chunks", "records")
 
 # 各正規化キーに対応しうるフィールド名(先頭優先。"a.b" はネスト)
 FIELD_ALIASES: dict[str, tuple[str, ...]] = {
-    "title": ("title", "headline", "article_title", "metadata.title", "document.title"),
+    "title": ("fld.t", "title", "headline", "article_title", "metadata.title", "document.title"),
     "published_at": (
+        "fld.pub",
         "published_at", "publishedAt", "published_date", "publish_date", "pub_date",
         "date", "datetime", "created_at", "metadata.published_at", "metadata.date",
         "document.published_at",
     ),
     "provider": (
+        "fld.src.name",
         "provider", "source", "publisher", "media", "media_name", "source_name",
         "provider_name", "company", "metadata.provider", "metadata.source",
         "document.provider",
     ),
     "chunk": (
-        "chunk", "text", "content", "body", "snippet", "summary", "passage",
+        "fld.b", "chunk", "text", "content", "body", "snippet", "summary", "passage",
         "page_content", "metadata.chunk", "document.text",
     ),
-    "url": ("url", "link", "article_url", "source_url", "metadata.url", "document.url"),
+    "url": ("fld.src.url", "url", "link", "article_url", "source_url", "metadata.url", "document.url"),
 }
 
 MAX_CHUNK_CHARS = 1200  # LLM へ渡すトークン量を抑える
@@ -171,26 +167,38 @@ def search_garanai(
 # ===========================================================================
 
 def _request(cfg: dict[str, Any], query: str, date_from: str | None, limit: int) -> Any:
+    """GaranAI RAG データ API (POST /v1/rag/search) を呼ぶ.
+
+    仕様: https://api.garanai.net/beta-docs/rag-search/
+    リクエストのキーは短縮名のみ受け付ける(q / l / srt / flt.si など)。
+    """
     if not cfg["url"]:
         raise RuntimeError("GARANAI_API_URL が未設定です(USE_MOCK=true でモック動作)")
 
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", "Content-Type": "application/json"}
     if cfg["client_id"] and cfg["client_secret"]:
         headers["Authorization"] = f"Bearer {_get_access_token(cfg)}"
     elif cfg["api_key"]:
         header = cfg["auth_header"]
         headers[header] = f"Bearer {cfg['api_key']}" if header.lower() == "authorization" else cfg["api_key"]
 
-    params: dict[str, Any] = {PARAM_QUERY: query, PARAM_LIMIT: limit}
+    body: dict[str, Any] = {
+        "q": query[:500],
+        "l": limit,
+        "srt": os.getenv("GARANAI_SORT", "rel"),  # rel=関連度 / pd=新しい順 / pa=古い順
+        "fld": ["t", "b", "pub", "src.name", "src.url"],
+    }
     if date_from:
-        params[PARAM_DATE_FROM] = date_from
+        body["flt"] = {"si": f"{date_from}T00:00:00Z"}
 
     with httpx.Client(timeout=cfg["timeout"]) as client:
-        if cfg["method"] == "POST":
-            resp = client.post(cfg["url"], json=params, headers=headers)
-        else:
-            resp = client.get(cfg["url"], params=params, headers=headers)
-    resp.raise_for_status()
+        resp = client.post(cfg["url"], json=body, headers=headers)
+        if resp.status_code == 401 and cfg["client_id"]:  # トークン失効 → 1 回だけ取り直す
+            _token_cache["token"] = None
+            headers["Authorization"] = f"Bearer {_get_access_token(cfg)}"
+            resp = client.post(cfg["url"], json=body, headers=headers)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"GaranAI API {resp.status_code}: {resp.text[:300]}")
     return resp.json()
 
 
