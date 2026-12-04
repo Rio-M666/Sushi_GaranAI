@@ -124,8 +124,23 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 MAX_CHUNK_CHARS = 1200  # LLM へ渡すトークン量を抑える
-# 1 回の検索で取る最大件数。LLM に渡す量を抑えて応答を速くする(GARANAI_MAX_LIMIT で変更可)
-MAX_LIMIT = int(os.getenv("GARANAI_MAX_LIMIT", "5"))
+def int_env(name: str, default: int, *, lo: int, hi: int) -> int:
+    """環境変数を整数として読み、lo〜hi に丸める.
+
+    未設定・数字でない値のときは default を使う(起動時に ValueError で落ちないように)。
+    """
+    raw = os.getenv(name)
+    try:
+        value = int(raw) if raw not in (None, "") else default
+    except ValueError:
+        logger.warning("%s=%r は整数ではないため既定値 %d を使います", name, raw, default)
+        value = default
+    return max(lo, min(value, hi))
+
+
+# 1 回の検索で取る最大件数(従来は 20)。LLM に渡す量を抑えて応答を速くするため既定 5 に下げた。
+# GARANAI_MAX_LIMIT で変更可。上限は従来どおり 20(設定ミスでトークン量や待ち時間が膨らまないように)
+MAX_LIMIT = int_env("GARANAI_MAX_LIMIT", 5, lo=1, hi=20)
 
 
 # ===========================================================================
@@ -183,7 +198,7 @@ def make_search_fn(recent_days: int | None) -> Callable[..., list[Article]]:
 
     def _search(query: str, date_from: str | None = None, limit: int = 5) -> list[Article]:
         floor = (date.today() - timedelta(days=recent_days)).isoformat()
-        given = _normalize_date(date_from) if date_from else ""
+        given = (_normalize_date(date_from) if date_from else "") or ""
         return search_garanai(query, max(given, floor), limit)
 
     _search.__name__ = f"search_garanai_recent_{recent_days}d"

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -39,7 +38,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from garanai_client import _config, make_search_fn
+from garanai_client import _config, int_env, make_search_fn
 from schemas import MODE_LABELS, MODES, empty_result
 
 logger = logging.getLogger("api")
@@ -154,8 +153,8 @@ SEARCH_WINDOW_DAYS: dict[str, int | None] = {"investor": 365, "student": None}
 
 # エージェントの検索ステップ数の上限(agent.py の既定は 4)。
 # LLM 呼び出しは 1 ステップごとに順番に行われるため、減らすほど応答が速くなる。
-# 2 あれば「追い風」と「向かい風」を 1 回ずつ検索できる。AGENT_MAX_STEPS で変更可。
-AGENT_MAX_STEPS = max(1, int(os.getenv("AGENT_MAX_STEPS", "2")))
+# 2 あれば「追い風」と「向かい風」を 1 回ずつ検索できる。AGENT_MAX_STEPS で変更可(1〜4 に丸める)。
+AGENT_MAX_STEPS = int_env("AGENT_MAX_STEPS", 2, lo=1, hi=4)
 
 
 def _sse(company: str, mode: str) -> Iterator[str]:
@@ -191,7 +190,7 @@ _FALLBACK_QUERIES = {
 
 
 def _fallback_agent(
-    company: str, mode: str = "investor", max_steps: int = 4, *, search_fn: Callable[..., list[dict]] | None = None
+    company: str, mode: str = "investor", max_steps: int = AGENT_MAX_STEPS, *, search_fn: Callable[..., list[dict]] | None = None
 ) -> Iterator[dict]:
     search_garanai = search_fn or make_search_fn(None)
     sources: dict[tuple[str, str, str], int] = {}
