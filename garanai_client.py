@@ -29,7 +29,8 @@ from __future__ import annotations
 import logging
 import os
 import re
-from datetime import date, datetime
+from collections.abc import Callable
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -123,7 +124,8 @@ FIELD_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 MAX_CHUNK_CHARS = 1200  # LLM へ渡すトークン量を抑える
-MAX_LIMIT = 20
+# 1 回の検索で取る最大件数。LLM に渡す量を抑えて応答を速くする(GARANAI_MAX_LIMIT で変更可)
+MAX_LIMIT = int(os.getenv("GARANAI_MAX_LIMIT", "5"))
 
 
 # ===========================================================================
@@ -140,7 +142,7 @@ def search_garanai(
     Args:
         query: 検索クエリ(例: "トヨタ 決算 設備投資")
         date_from: この日付以降の記事に絞る "YYYY-MM-DD"(None なら制限なし)
-        limit: 最大件数(1〜20 に丸める)
+        limit: 最大件数(1〜MAX_LIMIT に丸める。既定 5)
     """
     query = (query or "").strip()
     if not query:
@@ -165,6 +167,27 @@ def search_garanai(
         if cfg["raise_errors"]:
             raise
         return []
+
+
+def make_search_fn(recent_days: int | None) -> Callable[..., list[Article]]:
+    """検索期間を「直近 recent_days 日」に制限した search_garanai を返す.
+
+    - recent_days=None なら期間を絞らない(search_garanai そのもの)。
+    - 呼び出し側の date_from が無い、または制限より古い場合は、直近 recent_days 日の
+      開始日に置き換える。制限より新しい date_from はそのまま使う。
+
+    api.py がモードごとに agent.run_company_agent(search_fn=...) へ渡す。
+    """
+    if not recent_days:
+        return search_garanai
+
+    def _search(query: str, date_from: str | None = None, limit: int = 5) -> list[Article]:
+        floor = (date.today() - timedelta(days=recent_days)).isoformat()
+        given = _normalize_date(date_from) if date_from else ""
+        return search_garanai(query, max(given, floor), limit)
+
+    _search.__name__ = f"search_garanai_recent_{recent_days}d"
+    return _search
 
 
 # ===========================================================================
