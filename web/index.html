@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GaranScope</title>
+<meta name="theme-color" content="#F3EFE6">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body data-mode="investor">
+<div class="app">
+
+  <header>
+    <span class="logo">GaranScope</span>
+    <div class="modes" id="top-modes" role="group" aria-label="読む立場" hidden>
+      <button class="mode" data-mode="investor" aria-pressed="true">投資家</button>
+      <button class="mode" data-mode="student" aria-pressed="false">就活生</button>
+    </div>
+  </header>
+
+  <main id="start" class="screen">
+    <h1>どの会社を<br>調べますか</h1>
+    <p class="lead">新聞・通信社の記事から、会社の今の状況をまとめます。</p>
+
+    <div class="who">
+      <p class="label" id="who-label">読む立場</p>
+      <div class="modes big" role="group" aria-labelledby="who-label">
+        <button class="mode" data-mode="investor" aria-pressed="true">投資家</button>
+        <button class="mode" data-mode="student" aria-pressed="false">就活生</button>
+      </div>
+      <p class="hint" id="hint" aria-live="polite"></p>
+    </div>
+
+    <form class="field" id="form" autocomplete="off">
+      <label class="label" for="company">会社名</label>
+      <input id="company" name="company" placeholder="会社名を入力" maxlength="100" enterkeyhint="search">
+    </form>
+
+    <div class="examples" id="examples" hidden>
+      <p class="label">例から選ぶ</p>
+      <div class="lane-wrap">
+        <div class="lane" id="lane"></div>
+      </div>
+    </div>
+
+    <div class="go">
+      <button id="run" disabled>調べる<svg aria-hidden="true" width="30" height="20" viewBox="0 0 30 20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10h25M19 3l8 7-8 7"/></svg></button>
+    </div>
+  </main>
+
+  <main id="running" class="screen" hidden aria-live="polite">
+    <p class="label accent" id="run-label"></p>
+    <h1 id="run-company"></h1>
+    <ol class="logs" id="logs"></ol>
+    <div class="bottom">
+      <button class="quiet" id="stop">やめる</button>
+    </div>
+  </main>
+
+  <main id="result" hidden>
+    <h1 id="res-company"></h1>
+    <p class="basis" id="basis"></p>
+
+    <section class="block first">
+      <h2 id="h-summary"></h2>
+      <p class="summary" id="summary"></p>
+    </section>
+
+    <div id="groups"></div>
+
+    <section class="block" id="sources-block">
+      <h2 class="gray">出典</h2>
+      <ol class="sources" id="sources"></ol>
+    </section>
+
+    <div class="again">
+      <button id="again">別の会社を調べる</button>
+    </div>
+  </main>
+
+  <p class="foot" id="mock-note" hidden>いまはモックデータ（架空の記事）で表示しています。</p>
+</div>
+
+<script src="/static/app.js" defer></script>
+</body>
+</html>

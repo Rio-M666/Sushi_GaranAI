@@ -1,0 +1,128 @@
+/* GaranScope Web 画面のスタイル。web/index.html から /static/style.css として読み込む */
+:root {
+  --bg: #F3EFE6;
+  --ink: #1D1C19;
+  --sub: #5E594F;
+  --muted: #6F6A60;
+  --body: #4A463F;
+  --placeholder: #8C877C;
+  --accent: #B3381F;
+  --display: 'Dela Gothic One', 'Hiragino Sans', sans-serif;
+  --pad: 28px;
+}
+body[data-mode="student"] { --accent: #2D4C9C; }
+@media (min-width: 700px) { :root { --pad: 48px; } }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'Zen Kaku Gothic New', 'Hiragino Sans', 'Yu Gothic', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; background: none; border: 0; padding: 0; color: inherit; cursor: pointer; text-align: left; }
+button:disabled { cursor: default; }
+input { font: inherit; border: 0; background: none; color: inherit; }
+input::placeholder { color: var(--placeholder); }
+input:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+a { color: inherit; }
+[hidden] { display: none !important; }
+
+.app {
+  max-width: 600px;
+  min-height: 100vh;
+  min-height: 100dvh;
+  margin: 0 auto;
+  padding: 18px var(--pad) 40px;
+  display: flex;
+  flex-direction: column;
+}
+
+header { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
+.logo { font-family: var(--display); font-size: 16px; }
+
+.modes { display: flex; gap: 20px; }
+.mode { min-height: 44px; font-size: 15px; color: var(--muted); transition: color .2s; }
+.mode[aria-pressed="true"] { color: var(--accent); font-weight: 700; }
+.modes.big { gap: 28px; margin-top: 4px; }
+.modes.big .mode { min-height: 52px; font-family: var(--display); font-size: 28px; font-weight: 400; }
+
+.screen { display: flex; flex-direction: column; flex-grow: 1; padding-top: 52px; }
+#result { padding-top: 40px; display: block; }
+
+h1 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 34px; line-height: 1.35; overflow-wrap: anywhere; }
+@media (min-width: 700px) { h1 { font-size: 42px; } }
+h1.long { font-size: 28px; }
+h1.longer { font-size: 23px; }
+@media (min-width: 700px) { h1.long { font-size: 36px; } h1.longer { font-size: 30px; } }
+#run-company { margin-top: 8px; }
+h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--accent); }
+
+.lead { margin: 14px 0 0; font-size: 15px; line-height: 1.7; color: var(--sub); }
+.label { margin: 0; font-size: 13px; font-weight: 700; color: var(--sub); }
+.label.accent { color: var(--accent); }
+.hint { margin: 2px 0 0; font-size: 14px; line-height: 1.6; color: var(--accent); }
+
+.who { margin-top: 52px; }
+.field { margin-top: 44px; }
+#company { display: block; width: 100%; margin-top: 4px; padding: 6px 0; min-height: 52px; font-size: 26px; font-weight: 700; }
+
+.examples { margin-top: 28px; }
+.lane-wrap { margin: 6px calc(var(--pad) * -1) 0; padding-left: var(--pad); overflow: hidden; }
+.lane { display: flex; width: max-content; animation: lane 18s linear infinite; }
+.lane:hover, .lane:focus-within { animation-play-state: paused; }
+.lane button { min-height: 48px; padding-right: 40px; white-space: nowrap; font-size: 20px; font-weight: 700; transition: color .2s; }
+.lane button.on { color: var(--accent); }
+@keyframes lane { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+
+.go { margin-top: auto; padding-top: 36px; display: flex; justify-content: flex-end; }
+.go button { min-height: 56px; display: flex; align-items: center; gap: 12px; font-family: var(--display); font-size: 26px; color: var(--accent); transition: color .2s, transform .15s; }
+.go button:not(:disabled):active { transform: translateX(4px); }
+.go button:disabled { color: var(--placeholder); }
+
+.logs { list-style: none; margin: 52px 0 0; padding: 0; display: flex; flex-direction: column; gap: 22px; }
+.logs li { display: flex; gap: 14px; align-items: baseline; }
+.logs .step { min-width: 12px; font-size: 12px; font-weight: 700; color: var(--muted); }
+.logs .msg { font-size: 14px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; transition: font-size .25s, color .25s; }
+.logs li.now .msg { font-size: 17px; color: var(--ink); animation: pulse 1.3s ease-in-out infinite; }
+.bottom { margin-top: auto; padding-top: 36px; }
+.quiet { min-height: 44px; font-size: 15px; font-weight: 700; color: var(--sub); }
+
+.basis { margin: 6px 0 0; font-size: 13px; color: var(--sub); }
+.block { margin-top: 64px; }
+.block.first { margin-top: 44px; }
+.summary { margin: 10px 0 0; font-size: 17px; line-height: 1.85; font-weight: 500; overflow-wrap: anywhere; }
+.points { list-style: none; margin: 18px 0 0; padding: 0; display: flex; flex-direction: column; gap: 28px; }
+.points li { display: flex; gap: 14px; }
+.points .no { min-width: 16px; font-family: var(--display); font-size: 18px; line-height: 1.45; color: var(--accent); }
+.points .title { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
+.points .detail { margin: 6px 0 0; font-size: 14px; line-height: 1.75; color: var(--body); overflow-wrap: anywhere; }
+.ref { margin-left: 8px; padding: 4px 0; font-size: 12px; font-weight: 700; text-decoration: none; white-space: nowrap; color: var(--accent); }
+.ref:hover { text-decoration: underline; }
+
+.sources { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 16px; }
+.sources li { display: flex; gap: 12px; font-size: 13px; line-height: 1.6; color: var(--body); scroll-margin-top: 120px; transition: color .3s; }
+.sources li.hl { color: var(--accent); }
+.sources .n { min-width: 12px; font-weight: 700; }
+.sources .provider { font-weight: 700; }
+.sources .date { margin-left: 10px; }
+.gray { color: var(--sub); }
+
+.again { margin-top: 56px; }
+.again button { min-height: 52px; font-family: var(--display); font-size: 20px; color: var(--accent); }
+.foot { margin: 40px 0 0; font-size: 12px; color: var(--muted); }
+
+.rise { opacity: 0; animation: rise .5s ease-out forwards; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+@keyframes pulse { 50% { opacity: .4; } }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .lane { animation: none; flex-wrap: wrap; width: auto; }
+  .lane button[data-copy] { display: none; }
+  .rise { opacity: 1; animation: none; }
+  .logs li.now .msg { animation: none; }
+}
