@@ -240,7 +240,7 @@ def _default_completion(
         if api_key:
             client_kwargs["api_key"] = api_key
         client = OpenAI(**client_kwargs)
-        # litellm 形式の "openai/model" プレフィックスを OpenAI SDK 向けに除去
+        # 生 OpenAI SDK フォールバックは openai/ プレフィックスのみ除去（他プロバイダ接頭辞は非対象）
         sdk_kwargs = dict(kwargs)
         if sdk_kwargs["model"].startswith("openai/"):
             sdk_kwargs["model"] = sdk_kwargs["model"][len("openai/") :]
@@ -308,6 +308,23 @@ def _parse_tool_arguments(arguments_str: str) -> dict[str, Any]:
         return {}
 
 
+def _decode_first_json_dict(text: str) -> dict[str, Any] | None:
+    """テキスト内の先頭から括弧バランスを満たす JSON オブジェクトを raw_decode で抽出する."""
+    decoder = json.JSONDecoder()
+    pos = 0
+    while True:
+        idx = text.find("{", pos)
+        if idx == -1:
+            return None
+        try:
+            obj, _ = decoder.raw_decode(text, idx)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        pos = idx + 1
+
+
 def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     """生テキストから JSON オブジェクトを可能な限り安全に抽出・パースする."""
     text = (raw_text or "").strip()
@@ -322,29 +339,32 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     except Exception:
         pass
 
-    # 2. Markdown コードフェンス ```json ... ``` または ``` ... ``` を抽出（ネスト JSON 対応のため貪欲マッチ）
-    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
-    if fence_match:
+    # 2. Markdown コードフェンス ```json ... ``` / ``` ... ``` を個別に抽出して検証
+    #    （複数フェンスやネストした JSON オブジェクトの両方に対応）
+    fenced_dicts: list[dict[str, Any]] = []
+    for match in re.finditer(r"```(?:json)?\s*(.*?)```", text, flags=re.DOTALL | re.IGNORECASE):
+        block = match.group(1).strip()
+        if not block:
+            continue
+        parsed_block: dict[str, Any] | None = None
         try:
-            parsed = json.loads(fence_match.group(1))
-            if isinstance(parsed, dict):
-                return parsed
+            candidate = json.loads(block)
+            if isinstance(candidate, dict):
+                parsed_block = candidate
         except Exception:
-            pass
+            parsed_block = _decode_first_json_dict(block)
+        if parsed_block is not None:
+            fenced_dicts.append(parsed_block)
 
-    # 3. 最初の '{' から最後の '}' までを切り出してパース
-    start = text.find("{")
-    end = text.rfind("}")
-    if start != -1 and end != -1 and end > start:
-        candidate = text[start : end + 1]
-        try:
-            parsed = json.loads(candidate)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            pass
+    if fenced_dicts:
+        # 複数ブロックがある場合はレポートスキーマ（summary 等）を含むものを優先
+        for item in fenced_dicts:
+            if "summary" in item:
+                return item
+        return fenced_dicts[0]
 
-    return None
+    # 3. プレーンテキスト中から括弧バランスを満たす最初の JSON オブジェクトを抽出
+    return _decode_first_json_dict(text)
 
 
 def _sanitize_refs(
@@ -501,6 +521,7 @@ def _build_empty_result_data(company: str, mode: str) -> dict[str, Any]:
 
 def _build_llm_error_result_data(company: str, error_detail: str) -> dict[str, Any]:
     """LLM API エラーで検索を実行できなかった場合に原因を正直に返すためのデータ."""
+    # UI 表示用の簡潔な要約とするため、空白正規化＋意図的に 180 文字で切り詰める
     short_err = re.sub(r"\s+", " ", (error_detail or "").strip())
     if len(short_err) > 180:
         short_err = short_err[:180] + "..."
@@ -619,6 +640,7 @@ def run_company_agent(
     ]
 
     last_step = 0
+    # 検索ループ内の LLM 呼び出し失敗のみを記録（最終統合フェーズのエラーは別経路で処理）
     llm_loop_error: str | None = None
     for step in range(1, effective_max_steps + 1):
         last_step = step
@@ -639,6 +661,7 @@ def run_company_agent(
                 tool_choice="auto",
                 temperature=resolved_temperature,
             )
+            llm_loop_error = None
         except Exception as exc:
             llm_loop_error = str(exc)
             yield {
