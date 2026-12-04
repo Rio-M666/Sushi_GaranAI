@@ -1,4 +1,7 @@
-"""Web 画面(web/)と、それを配信する api.py のテスト."""
+"""Web 画面(web/)と、それを配信する api.py のテスト.
+
+依存: requirements.txt の fastapi と httpx(fastapi.testclient.TestClient が使う)。
+"""
 
 from __future__ import annotations
 
@@ -44,17 +47,20 @@ class WebServingTest(unittest.TestCase):
         self.assertEqual(res.headers["x-content-type-options"], "nosniff")
 
     def test_static_assets_are_served(self) -> None:
-        js = self.client.get("/static/app.js")
-        self.assertEqual(js.status_code, 200)
-        self.assertIn("javascript", js.headers["content-type"])
-        self.assertEqual(js.headers["x-content-type-options"], "nosniff")
+        expected = {
+            "/static/app.js": "text/javascript; charset=utf-8",
+            "/static/style.css": "text/css; charset=utf-8",
+        }
+        for path, content_type in expected.items():
+            with self.subTest(path=path):
+                res = self.client.get(path)
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.headers["content-type"], content_type)
+                self.assertEqual(res.headers["x-content-type-options"], "nosniff")
+                self.assertEqual(res.headers["referrer-policy"], "no-referrer")
 
-        css = self.client.get("/static/style.css")
-        self.assertEqual(css.status_code, 200)
-        self.assertIn("text/css", css.headers["content-type"])
-
-    def test_index_html_is_not_exposed_under_static(self) -> None:
-        # /static/ では CSP なしの index.html を返さない
+    def test_index_html_is_outside_static_mount(self) -> None:
+        # index.html は /static の配信元(web/static/)の外に置き、CSP 付きの GET / からだけ返す
         self.assertEqual(self.client.get("/static/index.html").status_code, 404)
 
 
@@ -82,6 +88,16 @@ class ModeLabelsTest(unittest.TestCase):
         self.assertEqual(set(MODE_LABELS), set(MODES))
         for mode in MODES:
             self.assertEqual(set(MODE_LABELS[mode]), LABEL_KEYS, mode)
+
+    def test_app_js_fallback_labels_match_schemas(self) -> None:
+        # /presets に届かないときの予備の見出し(app.js の FALLBACK_LABELS)が古くならないように
+        js = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        start = js.index("const FALLBACK_LABELS = {")
+        block = js[start : js.index("\n  };", start)]
+        for mode in MODES:
+            for key in LABEL_KEYS - {"mode_name"}:
+                with self.subTest(mode=mode, key=key):
+                    self.assertIn(f"'{MODE_LABELS[mode][key]}'", block)
 
     def test_presets_returns_labels(self) -> None:
         res = TestClient(api.app).get("/presets")

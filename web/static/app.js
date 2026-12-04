@@ -179,6 +179,7 @@
     return used;
   }
 
+  // href は数字の出典番号(#src-1 など)からだけ作る。サーバーの文字列を URL に入れない
   function refLink(n) {
     const a = el('a', 'ref', `出典${n}`);
     a.href = `#src-${n}`;

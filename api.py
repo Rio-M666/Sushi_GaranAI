@@ -84,21 +84,31 @@ WEB_CSP = (
     "form-action 'none'; "
     "frame-ancestors 'none'"
 )
-WEB_HEADERS = {
-    "Cache-Control": "no-cache",
-    "Content-Security-Policy": WEB_CSP,
+# HTML / CSS / JS に共通のヘッダー。CSP は文書(HTML)にだけ効くので WEB_HEADERS で足す
+_WEB_COMMON_HEADERS = {
+    "Cache-Control": "no-cache",  # デモ・開発用。本番でアセットに指紋を付けるなら max-age にする
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
+}
+WEB_HEADERS = {**_WEB_COMMON_HEADERS, "Content-Security-Policy": WEB_CSP}
+
+# nosniff を付けるので、OS の mimetypes 設定に頼らず charset まで明示する
+_WEB_STATIC_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
 }
 
 
 class _WebStatic(StaticFiles):
-    """web/static/ の CSS / JS を返す。HTML と同じく nosniff と no-cache を付ける."""
+    """web/static/ の CSS / JS を返す。Content-Type を明示し、共通ヘッダーを付ける."""
 
     async def get_response(self, path, scope):  # type: ignore[no-untyped-def]
+        # StaticFiles は Response オブジェクトを返してから送信を始めるので、ここでヘッダーを書き換えられる
         response = await super().get_response(path, scope)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Cache-Control"] = "no-cache"
+        response.headers.update(_WEB_COMMON_HEADERS)
+        content_type = _WEB_STATIC_TYPES.get(Path(path).suffix)
+        if content_type:
+            response.headers["Content-Type"] = content_type
         return response
 
 
