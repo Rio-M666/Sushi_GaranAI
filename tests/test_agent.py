@@ -15,6 +15,8 @@ if str(ROOT) not in sys.path:
 
 from agent import (
     SourceRegistry,
+    _build_llm_error_result_data,
+    _extract_json_object,
     parse_and_normalize_report,
     run_company_agent,
 )
@@ -495,6 +497,77 @@ class TestRunCompanyAgent(unittest.TestCase):
         result = [e for e in events if e["type"] == "result"][0]
         self.assertEqual(len(result["sources"]), 1)
         self.assertIn("為替リスク", result["data"]["summary"])
+
+    def test_llm_error_reports_api_failure_instead_of_no_articles(self) -> None:
+        """Step 1 の LLM 呼び出しが失敗したとき、0件誤認ではなく LLM エラーとして返すこと."""
+        def failing_completion(**kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("402 PaymentRequiredError: credits depleted")
+
+        events = list(
+            run_company_agent(
+                "トヨタ自動車",
+                mode="investor",
+                max_steps=4,
+                search_fn=lambda query, date_from=None, limit=5: [],
+                completion_fn=failing_completion,
+            )
+        )
+        result = [e for e in events if e["type"] == "result"][0]
+        self.assertEqual(result["sources"], [])
+        self.assertIn("LLM API", result["data"]["summary"])
+        self.assertIn("402 PaymentRequiredError", result["data"]["action_items"][0]["detail"])
+
+    def test_nested_json_inside_code_fence(self) -> None:
+        """ネストした JSON オブジェクトを含むコードフェンスが正しく抽出できること."""
+        fenced_nested = (
+            "出力します:\n```json\n"
+            '{"summary": "ネスト要約 [1]", '
+            '"positive_points": [{"title": "強み", "detail": "詳細 [1]", "refs": [1]}], '
+            '"negative_points": [], '
+            '"action_items": [{"title": "注目", "detail": "確認点 [1]", "refs": [1]}]}\n'
+            "```\n以上です。"
+        )
+        parsed = parse_and_normalize_report(
+            fenced_nested, company="テスト社", mode="investor", valid_ref_ids={1}
+        )
+        self.assertEqual(parsed["summary"], "ネスト要約 [1]")
+        self.assertEqual(len(parsed["positive_points"]), 1)
+        self.assertEqual(parsed["positive_points"][0]["refs"], [1])
+
+
+    def test_extract_json_object_edge_cases(self) -> None:
+        """複数コードフェンス・ネストJSON・前後テキスト混在を正しく抽出できること."""
+        # 1. 複数コードフェンス（例 + 本回答）: 貪欲マッチ回帰の防止
+        two_fences = (
+            'Here is an example: ```json\n{"example": 1}\n```\n'
+            'And here is the real answer: ```json\n'
+            '{"summary": "本回答 [1]", "positive_points": [{"title": "A", "detail": "B [1]", "refs": [1]}]}\n'
+            "```"
+        )
+        parsed_two = _extract_json_object(two_fences)
+        self.assertIsNotNone(parsed_two)
+        assert parsed_two is not None
+        self.assertEqual(parsed_two["summary"], "本回答 [1]")
+
+        # 2. プレーン JSON
+        plain = _extract_json_object('{"summary": "plain", "nested": {"k": "v"}}')
+        self.assertEqual(plain, {"summary": "plain", "nested": {"k": "v"}})
+
+        # 3. JSON の前後に文章や波括弧が混在
+        with_prose = '前置き {not valid json} の後に {"summary": "抽出成功", "items": [{"a": 1}]} です。'
+        parsed_prose = _extract_json_object(with_prose)
+        self.assertEqual(parsed_prose, {"summary": "抽出成功", "items": [{"a": 1}]})
+
+        # 4. JSON が全く含まれないテキスト
+        self.assertIsNone(_extract_json_object("JSON は含まれません。"))
+
+    def test_build_llm_error_result_data_truncation(self) -> None:
+        """エラー詳細が 180 文字超のときに空白正規化＋切り詰めされること."""
+        long_err = "ERR\n" + ("x" * 250)
+        data = _build_llm_error_result_data("テスト社", long_err)
+        detail = data["action_items"][0]["detail"]
+        self.assertIn("ERR " + ("x" * 176) + "...", detail)
+        self.assertNotIn("x" * 190, detail)
 
 
 if __name__ == "__main__":
