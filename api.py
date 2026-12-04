@@ -2,8 +2,10 @@
 
 起動:
     uvicorn api:app --reload --port 8000
+    → ブラウザで http://localhost:8000/ を開くと Web 画面(web/index.html)が表示される
 
 エンドポイント:
+    GET /                                    Web 画面(web/index.html)
     GET /health                              動作モード確認
     GET /presets                             デモ用プリセット企業 + モード別表示ラベル
     GET /analyze?company=トヨタ&mode=investor  エージェント実行(SSE)
@@ -27,11 +29,12 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 
 from garanai_client import _config, search_garanai  # search_garanai は簡易エージェント(モック)用
 from schemas import MODE_LABELS, MODES, empty_result
@@ -54,6 +57,14 @@ app.add_middleware(
     allow_methods=["GET"],
     allow_headers=["*"],
 )
+
+
+WEB_DIR = Path(__file__).resolve().parent / "web"
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")

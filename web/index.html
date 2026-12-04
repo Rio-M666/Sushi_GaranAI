@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GaranScope</title>
+<meta name="theme-color" content="#F3EFE6">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Dela+Gothic+One&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #F3EFE6;
+    --ink: #1D1C19;
+    --sub: #5E594F;
+    --muted: #6F6A60;
+    --body: #4A463F;
+    --placeholder: #8C877C;
+    --accent: #B3381F;
+    --display: 'Dela Gothic One', 'Hiragino Sans', sans-serif;
+    --pad: 28px;
+  }
+  body[data-mode="student"] { --accent: #2D4C9C; }
+  @media (min-width: 700px) { :root { --pad: 48px; } }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: 'Zen Kaku Gothic New', 'Hiragino Sans', 'Yu Gothic', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; background: none; border: 0; padding: 0; color: inherit; cursor: pointer; text-align: left; }
+  button:disabled { cursor: default; }
+  input { font: inherit; border: 0; background: none; color: inherit; }
+  input::placeholder { color: var(--placeholder); }
+  input:focus { outline: none; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+  a { color: inherit; }
+  [hidden] { display: none !important; }
+
+  .app {
+    max-width: 600px;
+    min-height: 100vh;
+    min-height: 100dvh;
+    margin: 0 auto;
+    padding: 18px var(--pad) 40px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  header { display: flex; align-items: center; justify-content: space-between; min-height: 44px; }
+  .logo { font-family: var(--display); font-size: 16px; }
+
+  .modes { display: flex; gap: 20px; }
+  .mode { min-height: 44px; font-size: 15px; color: var(--muted); transition: color .2s; }
+  .mode[aria-pressed="true"] { color: var(--accent); font-weight: 700; }
+  .modes.big { gap: 28px; margin-top: 4px; }
+  .modes.big .mode { min-height: 52px; font-family: var(--display); font-size: 28px; font-weight: 400; }
+
+  .screen { display: flex; flex-direction: column; flex-grow: 1; padding-top: 52px; }
+  #result { padding-top: 40px; display: block; }
+
+  h1 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 34px; line-height: 1.35; overflow-wrap: anywhere; }
+  @media (min-width: 700px) { h1 { font-size: 42px; } }
+  h1.long { font-size: 28px; }
+  h1.longer { font-size: 23px; }
+  @media (min-width: 700px) { h1.long { font-size: 36px; } h1.longer { font-size: 30px; } }
+  #run-company { margin-top: 8px; }
+  h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--accent); }
+
+  .lead { margin: 14px 0 0; font-size: 15px; line-height: 1.7; color: var(--sub); }
+  .label { margin: 0; font-size: 13px; font-weight: 700; color: var(--sub); }
+  .label.accent { color: var(--accent); }
+  .hint { margin: 2px 0 0; font-size: 14px; line-height: 1.6; color: var(--accent); }
+
+  .who { margin-top: 52px; }
+  .field { margin-top: 44px; }
+  #company { display: block; width: 100%; margin-top: 4px; padding: 6px 0; min-height: 52px; font-size: 26px; font-weight: 700; }
+
+  .examples { margin-top: 28px; }
+  .lane-wrap { margin: 6px calc(var(--pad) * -1) 0; padding-left: var(--pad); overflow: hidden; }
+  .lane { display: flex; width: max-content; animation: lane 18s linear infinite; }
+  .lane:hover, .lane:focus-within { animation-play-state: paused; }
+  .lane button { min-height: 48px; padding-right: 40px; white-space: nowrap; font-size: 20px; font-weight: 700; transition: color .2s; }
+  .lane button.on { color: var(--accent); }
+  @keyframes lane { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+
+  .go { margin-top: auto; padding-top: 36px; display: flex; justify-content: flex-end; }
+  .go button { min-height: 56px; display: flex; align-items: center; gap: 12px; font-family: var(--display); font-size: 26px; color: var(--accent); transition: color .2s, transform .15s; }
+  .go button:not(:disabled):active { transform: translateX(4px); }
+  .go button:disabled { color: var(--placeholder); }
+
+  .logs { list-style: none; margin: 52px 0 0; padding: 0; display: flex; flex-direction: column; gap: 22px; }
+  .logs li { display: flex; gap: 14px; align-items: baseline; }
+  .logs .step { min-width: 12px; font-size: 12px; font-weight: 700; color: var(--muted); }
+  .logs .msg { font-size: 14px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; transition: font-size .25s, color .25s; }
+  .logs li.now .msg { font-size: 17px; color: var(--ink); animation: pulse 1.3s ease-in-out infinite; }
+  .bottom { margin-top: auto; padding-top: 36px; }
+  .quiet { min-height: 44px; font-size: 15px; font-weight: 700; color: var(--sub); }
+
+  .basis { margin: 6px 0 0; font-size: 13px; color: var(--sub); }
+  .block { margin-top: 64px; }
+  .block.first { margin-top: 44px; }
+  .summary { margin: 10px 0 0; font-size: 17px; line-height: 1.85; font-weight: 500; overflow-wrap: anywhere; }
+  .points { list-style: none; margin: 18px 0 0; padding: 0; display: flex; flex-direction: column; gap: 28px; }
+  .points li { display: flex; gap: 14px; }
+  .points .no { min-width: 16px; font-family: var(--display); font-size: 18px; line-height: 1.45; color: var(--accent); }
+  .points .title { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.5; overflow-wrap: anywhere; }
+  .points .detail { margin: 6px 0 0; font-size: 14px; line-height: 1.75; color: var(--body); overflow-wrap: anywhere; }
+  .ref { margin-left: 8px; padding: 4px 0; font-size: 12px; font-weight: 700; text-decoration: none; white-space: nowrap; color: var(--accent); }
+  .ref:hover { text-decoration: underline; }
+
+  .sources { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-direction: column; gap: 16px; }
+  .sources li { display: flex; gap: 12px; font-size: 13px; line-height: 1.6; color: var(--body); scroll-margin-top: 120px; transition: color .3s; }
+  .sources li.hl { color: var(--accent); }
+  .sources .n { min-width: 12px; font-weight: 700; }
+  .sources .provider { font-weight: 700; }
+  .sources .date { margin-left: 10px; }
+  .gray { color: var(--sub); }
+
+  .again { margin-top: 56px; }
+  .again button { min-height: 52px; font-family: var(--display); font-size: 20px; color: var(--accent); }
+  .foot { margin: 40px 0 0; font-size: 12px; color: var(--muted); }
+
+  .rise { opacity: 0; animation: rise .5s ease-out forwards; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  @keyframes pulse { 50% { opacity: .4; } }
+
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .lane { animation: none; flex-wrap: wrap; width: auto; }
+    .lane button[data-copy] { display: none; }
+    .rise { opacity: 1; animation: none; }
+    .logs li.now .msg { animation: none; }
+  }
+</style>
+</head>
+<body data-mode="investor">
+<div class="app">
+
+  <header>
+    <span class="logo">GaranScope</span>
+    <div class="modes" id="top-modes" role="group" aria-label="読む立場" hidden>
+      <button class="mode" data-mode="investor" aria-pressed="true">投資家</button>
+      <button class="mode" data-mode="student" aria-pressed="false">就活生</button>
+    </div>
+  </header>
+
+  <main id="start" class="screen">
+    <h1>どの会社を<br>調べますか</h1>
+    <p class="lead">新聞・通信社の記事から、会社の今の状況をまとめます。</p>
+
+    <div class="who">
+      <p class="label" id="who-label">読む立場</p>
+      <div class="modes big" role="group" aria-labelledby="who-label">
+        <button class="mode" data-mode="investor" aria-pressed="true">投資家</button>
+        <button class="mode" data-mode="student" aria-pressed="false">就活生</button>
+      </div>
+      <p class="hint" id="hint" aria-live="polite"></p>
+    </div>
+
+    <form class="field" id="form" autocomplete="off">
+      <label class="label" for="company">会社名</label>
+      <input id="company" name="company" placeholder="会社名を入力" maxlength="100" enterkeyhint="search">
+    </form>
+
+    <div class="examples" id="examples" hidden>
+      <p class="label">例から選ぶ</p>
+      <div class="lane-wrap">
+        <div class="lane" id="lane"></div>
+      </div>
+    </div>
+
+    <div class="go">
+      <button id="run" disabled>調べる<svg aria-hidden="true" width="30" height="20" viewBox="0 0 30 20" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10h25M19 3l8 7-8 7"/></svg></button>
+    </div>
+  </main>
+
+  <main id="running" class="screen" hidden aria-live="polite">
+    <p class="label accent" id="run-label"></p>
+    <h1 id="run-company"></h1>
+    <ol class="logs" id="logs"></ol>
+    <div class="bottom">
+      <button class="quiet" id="stop">やめる</button>
+    </div>
+  </main>
+
+  <main id="result" hidden>
+    <h1 id="res-company"></h1>
+    <p class="basis" id="basis"></p>
+
+    <section class="block first">
+      <h2 id="h-summary"></h2>
+      <p class="summary" id="summary"></p>
+    </section>
+
+    <div id="groups"></div>
+
+    <section class="block" id="sources-block">
+      <h2 class="gray">出典</h2>
+      <ol class="sources" id="sources"></ol>
+    </section>
+
+    <div class="again">
+      <button id="again">別の会社を調べる</button>
+    </div>
+  </main>
+
+  <p class="foot" id="mock-note" hidden>いまはモックデータ（架空の記事）で表示しています。</p>
+</div>
+
+<script>
+(() => {
+  // schemas.MODE_LABELS が取れなかったときの予備
+  const FALLBACK_LABELS = {
+    investor: {
+      summary: '会社の今の状況',
+      positive_points: '強気の材料（追い風・成長の要因）',
+      negative_points: '弱気の材料（リスク・懸念点）',
+      action_items: '次の決算・株価で見ておきたい3つのこと',
+    },
+    student: {
+      summary: 'ニュースから見た会社の今',
+      positive_points: '公式サイトには載りにくい強みと注力分野',
+      negative_points: '知っておきたい課題と逆風',
+      action_items: '面接で聞ける逆質問3つ',
+    },
+  };
+  const MODE_NAMES = { investor: '投資家', student: '就活生' };
+  const HINTS = {
+    investor: '決算や株価に関わる材料を中心にまとめます。',
+    student: '会社の強みと課題、面接で聞ける質問をまとめます。',
+  };
+  const GROUPS = [
+    ['positive_points', false],
+    ['negative_points', false],
+    ['action_items', true],
+  ];
+
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, cls, text) => {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  };
+
+  const state = { mode: 'investor', screen: 'start', es: null, labels: FALLBACK_LABELS };
+  const input = $('company');
+
+  // 会社名が長いと最後の1文字だけ折り返すので、文字数に応じて少し小さくする
+  function setName(node, name) {
+    node.textContent = name;
+    const len = [...name].length;
+    node.classList.toggle('long', len >= 9 && len < 13);
+    node.classList.toggle('longer', len >= 13);
+  }
+  const runBtn = $('run');
+
+  // ---- 画面の切り替え（ページ遷移なし） ---------------------------------
+  function show(screen) {
+    state.screen = screen;
+    for (const id of ['start', 'running', 'result']) $(id).hidden = id !== screen;
+    $('top-modes').hidden = screen === 'start';
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
+  // ---- 立場 -------------------------------------------------------------
+  function setMode(mode) {
+    if (!MODE_NAMES[mode]) return;
+    const changed = mode !== state.mode;
+    state.mode = mode;
+    document.body.dataset.mode = mode;
+    document.querySelectorAll('.mode').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.mode === mode)));
+    $('hint').textContent = HINTS[mode];
+    if (changed && state.screen !== 'start') run();
+  }
+  document.querySelectorAll('.mode').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
+
+  // ---- 会社名の入力と、流れる例 ------------------------------------------
+  function syncInput() {
+    const v = input.value.trim();
+    runBtn.disabled = !v;
+    document.querySelectorAll('#lane button').forEach((b) => b.classList.toggle('on', b.dataset.name === v));
+  }
+  input.addEventListener('input', syncInput);
+  $('form').addEventListener('submit', (e) => { e.preventDefault(); run(); });
+  runBtn.addEventListener('click', run);
+
+  function buildLane(companies) {
+    const lane = $('lane');
+    lane.replaceChildren();
+    if (!companies.length) return;
+    // 横に流し続けるため、同じ並びを2組（各組は画面幅を超えるよう繰り返す）作る
+    const reps = Math.max(1, Math.ceil(8 / companies.length));
+    const half = Array.from({ length: reps }, () => companies).flat();
+    [...half, ...half].forEach((name, i) => {
+      const b = el('button', '', name);
+      b.type = 'button';
+      b.dataset.name = name;
+      if (i >= companies.length) { b.tabIndex = -1; b.setAttribute('aria-hidden', 'true'); b.dataset.copy = '1'; }
+      b.addEventListener('click', () => { input.value = name; syncInput(); runBtn.focus({ preventScroll: true }); });
+      lane.append(b);
+    });
+    $('examples').hidden = false;
+  }
+
+  // ---- 調査（/analyze の SSE） ------------------------------------------
+  function closeStream() {
+    if (state.es) { state.es.close(); state.es = null; }
+  }
+
+  function run() {
+    const company = input.value.trim();
+    if (!company) return;
+    closeStream();
+    show('running');
+    $('run-label').textContent = `${MODE_NAMES[state.mode]}の立場で調べています`;
+    setName($('run-company'), company);
+    $('logs').replaceChildren();
+
+    const mode = state.mode;
+    const url = `/analyze?company=${encodeURIComponent(company)}&mode=${encodeURIComponent(mode)}`;
+    const es = new EventSource(url);
+    state.es = es;
+    let finished = false;
+
+    es.onmessage = (e) => {
+      if (es !== state.es) return;
+      let ev;
+      try { ev = JSON.parse(e.data); } catch { return; }
+      if (ev.type === 'log') {
+        addLog(ev.step, ev.message);
+      } else if (ev.type === 'error') {
+        addLog('', 'エラーが起きたため、取得できた分でまとめます');
+      } else if (ev.type === 'result') {
+        finished = true;
+        closeStream();
+        renderResult(ev);
+      }
+    };
+    es.onerror = () => {
+      if (finished || es !== state.es) return;
+      closeStream();
+      renderResult(emptyResult(company, mode, 'サーバーにつながりませんでした。サーバーが起動しているか確認して、もう一度お試しください。'));
+    };
+  }
+
+  function addLog(step, message) {
+    const logs = $('logs');
+    logs.querySelectorAll('li.now').forEach((li) => li.classList.remove('now'));
+    const li = el('li', 'rise now');
+    li.append(el('span', 'step', step == null ? '' : String(step)), el('span', 'msg', message || ''));
+    logs.append(li);
+  }
+
+  $('stop').addEventListener('click', () => { closeStream(); show('start'); input.focus(); });
+  $('again').addEventListener('click', () => {
+    closeStream();
+    input.value = '';
+    syncInput();
+    show('start');
+    input.focus();
+  });
+
+  // ---- 結果 -------------------------------------------------------------
+  function emptyResult(company, mode, message) {
+    return {
+      type: 'result', mode, company,
+      data: { summary: message, positive_points: [], negative_points: [], action_items: [] },
+      sources: [],
+    };
+  }
+
+  // 本文中の [1] を「出典1」リンクに置き換える。使った番号を返す
+  function appendWithRefs(node, text, known) {
+    const used = new Set();
+    const parts = String(text || '').split(/\s*\[(\d+)\]/);
+    parts.forEach((part, i) => {
+      if (i % 2 === 0) { if (part) node.append(document.createTextNode(part)); return; }
+      const n = Number(part);
+      if (known.has(n)) { node.append(refLink(n)); used.add(n); }
+    });
+    return used;
+  }
+
+  function refLink(n) {
+    const a = el('a', 'ref', `出典${n}`);
+    a.href = `#src-${n}`;
+    a.setAttribute('aria-label', `出典${n}を見る`);
+    a.addEventListener('click', () => highlight(n));
+    return a;
+  }
+
+  function highlight(n) {
+    document.querySelectorAll('#sources li').forEach((li) => li.classList.toggle('hl', li.dataset.ref === String(n)));
+  }
+
+  function renderResult(ev) {
+    const mode = MODE_NAMES[ev.mode] ? ev.mode : state.mode;
+    const L = { ...FALLBACK_LABELS[mode], ...(state.labels[mode] || {}) };
+    const data = ev.data || {};
+    const sources = Array.isArray(ev.sources) ? ev.sources : [];
+    const known = new Set(sources.map((s) => Number(s.ref_id)));
+
+    setName($('res-company'), ev.company || input.value.trim());
+    $('basis').textContent = sources.length ? `${sources.length}件の記事をもとにまとめました` : '';
+    $('basis').hidden = !sources.length;
+    $('h-summary').textContent = L.summary;
+    const summary = $('summary');
+    summary.replaceChildren();
+    appendWithRefs(summary, data.summary, known);
+
+    const groups = $('groups');
+    groups.replaceChildren();
+    let k = 0;
+    for (const [key, numbered] of GROUPS) {
+      const items = Array.isArray(data[key]) ? data[key] : [];
+      if (!items.length) continue;
+      const sec = el('section', 'block');
+      sec.append(el('h2', '', L[key]));
+      const ol = el('ol', 'points');
+      items.forEach((p, i) => {
+        const li = el('li', 'rise');
+        li.style.animationDelay = `${(k++ * 0.07).toFixed(2)}s`;
+        if (numbered) li.append(el('span', 'no', String(i + 1)));
+        const box = el('div');
+        box.append(el('p', 'title', p.title || ''));
+        const detail = el('p', 'detail');
+        const used = appendWithRefs(detail, p.detail, known);
+        (p.refs || []).map(Number).filter((n) => known.has(n) && !used.has(n)).forEach((n) => detail.append(refLink(n)));
+        box.append(detail);
+        li.append(box);
+        ol.append(li);
+      });
+      sec.append(ol);
+      groups.append(sec);
+    }
+
+    const list = $('sources');
+    list.replaceChildren();
+    sources.forEach((s) => {
+      const li = el('li');
+      li.id = `src-${s.ref_id}`;
+      li.dataset.ref = String(s.ref_id);
+      const body = el('div');
+      body.append(el('span', 'provider', s.provider || ''), el('span', 'date', s.published_at || ''), el('br'), document.createTextNode(s.title || ''));
+      li.append(el('span', 'n', String(s.ref_id)), body);
+      list.append(li);
+    });
+    $('sources-block').hidden = !sources.length;
+
+    show('result');
+  }
+
+  // ---- 起動時 -----------------------------------------------------------
+  setMode('investor');
+  syncInput();
+  fetch('/presets')
+    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+    .then((p) => {
+      if (p.labels) state.labels = p.labels;
+      buildLane(Array.isArray(p.companies) ? p.companies : []);
+    })
+    .catch(() => {});
+  fetch('/health')
+    .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+    .then((h) => { $('mock-note').hidden = !h.use_mock; })
+    .catch(() => {});
+})();
+</script>
+</body>
+</html>
