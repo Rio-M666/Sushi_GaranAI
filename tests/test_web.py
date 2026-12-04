@@ -155,6 +155,28 @@ class ReadingSettingsTest(unittest.TestCase):
         self.assertIn("#sources-block", js.split("const RUBY_SKIP")[1].split("\n")[0])
 
 
+class KeyTermsTest(unittest.TestCase):
+    """重要用語のマーカーは、一覧に一致した言葉にだけ、決めた条件で付ける."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.js = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+
+    def test_terms_exist_for_every_mode(self) -> None:
+        block = self.js[self.js.index("const TERMS = {") : self.js.index("const TERM_EXCLUDE")]
+        for mode in MODES:
+            self.assertIn(f"{mode}: {{", block)
+        # 数字だけの語は一覧に入れない（大げさな数字の強調をしない）
+        self.assertNotRegex(block, r"'[0-9０-９]+[^']*'")
+
+    def test_marks_only_summary_and_details(self) -> None:
+        # マーカーは本文（要約・説明）を組み立てる appendWithRefs からだけ付ける。見出しや出典の見出しには付けない
+        self.assertEqual(self.js.count("appendMarked("), 2)  # 定義と、appendWithRefs からの呼び出し
+        self.assertIn("markBudget(mode, new Set(), 3)", self.js)  # 要約は3語まで
+        self.assertIn("markBudget(mode, sectionTerms, 1)", self.js)  # 説明は1語まで、同じ区分で同じ言葉は1回
+        self.assertIn("el('strong', 'term', hit.term)", self.js)
+
+
 class ModeLabelsTest(unittest.TestCase):
     """画面が /presets から読む見出しの形が変わっていないこと."""
 

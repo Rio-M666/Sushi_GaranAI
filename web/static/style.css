@@ -7,11 +7,12 @@
   --body: #4A463F;
   --placeholder: #8C877C;
   --accent: #B3381F;
+  --mark: rgba(179, 56, 31, .15); /* 重要用語のマーカー（アクセント色をごく薄く） */
   --display: 'Dela Gothic One', 'Hiragino Sans', sans-serif;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   --pad: 28px;
 }
-body[data-mode="student"] { --accent: #2D4C9C; }
+body[data-mode="student"] { --accent: #2D4C9C; --mark: rgba(45, 76, 156, .16); }
 @media (min-width: 700px) { :root { --pad: 48px; } }
 
 * { box-sizing: border-box; }
@@ -137,6 +138,9 @@ h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--accent); }
 @media (hover: hover) { .points .toggle:hover .chev { color: var(--accent); } }
 .points .detail { margin: 0 0 14px; font-size: 14px; line-height: 1.75; color: var(--body); overflow-wrap: anywhere; animation: open .25s ease-out; }
 @keyframes open { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+/* 重要用語: 文字の下半分だけに薄いマーカー＋少し太く。リンク（出典n）と見分けられるよう色は変えない */
+.term { font-weight: 700; background: linear-gradient(transparent 58%, var(--mark) 58%); padding: 0 .08em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+@media (forced-colors: active) { .term { background: none; text-decoration: underline; } }
 .ref { margin-left: 8px; padding: 4px 0; font-size: 12px; font-weight: 700; text-decoration: none; white-space: nowrap; color: var(--accent); }
 .ref:hover { text-decoration: underline; }
 
