@@ -299,6 +299,39 @@
     return a;
   }
 
+  // ---- 出典のリンク ----------------------------------------------------------
+  // GaranAI の応答にある url（garanai_client.py が src.url から取り出し、agent.py が出典に引き継ぐ）を使う。
+  // - http / https の URL だけをリンクにする（javascript: などは使わない）。URL がない出典は文字だけ
+  // - URL が個々の記事を指していそうなら見出しをリンクに、サイトの入口（パスが / だけ）なら
+  //   見出しは文字のままにして「配信元のサイト」という別のリンクにする（記事に飛ぶと誤解させない）
+  // - 新しいタブで開き、元の画面の情報を渡さない（rel="noopener noreferrer"）
+  function safeUrl(value) {
+    try {
+      const url = new URL(String(value || ''));
+      return url.protocol === 'https:' || url.protocol === 'http:' ? url : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function externalLink(url, text, label) {
+    const a = el('a', 'src-link', text);
+    a.href = url.href;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.setAttribute('aria-label', `${label}（新しいタブで開きます）`);
+    return a;
+  }
+
+  function sourceTitle(s) {
+    const title = String(s.title || '');
+    const url = safeUrl(s.url);
+    if (!url) return [document.createTextNode(title)];
+    const isSiteTop = (url.pathname === '/' || url.pathname === '') && !url.search;
+    if (!isSiteTop) return [externalLink(url, title, `記事「${title}」を開く`)];
+    return [document.createTextNode(title), el('br'), externalLink(url, '配信元のサイト', `${s.provider || '配信元'}のサイトを開く`)];
+  }
+
   function highlight(n) {
     document.querySelectorAll('#sources li').forEach((li) => li.classList.toggle('hl', li.dataset.ref === String(n)));
   }
@@ -390,7 +423,8 @@
       li.id = `src-${s.ref_id}`;
       li.dataset.ref = String(s.ref_id);
       const body = el('div');
-      body.append(el('span', 'provider', s.provider || ''), el('span', 'date', s.published_at || ''), el('br'), document.createTextNode(s.title || ''));
+      body.append(el('span', 'provider', s.provider || ''), el('span', 'date', s.published_at || ''), el('br'));
+      body.append(...sourceTitle(s));
       li.append(el('span', 'n', String(s.ref_id)), body);
       list.append(li);
     });

@@ -155,6 +155,17 @@ class ReadingSettingsTest(unittest.TestCase):
         self.assertIn("#sources-block", js.split("const RUBY_SKIP")[1].split("\n")[0])
 
 
+class SourceLinksTest(unittest.TestCase):
+    """出典のリンクは http / https だけ、新しいタブで、元の画面の情報を渡さずに開く."""
+
+    def test_source_links_are_safe(self) -> None:
+        js = (WEB_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("url.protocol === 'https:' || url.protocol === 'http:'", js)
+        self.assertIn("a.rel = 'noopener noreferrer'", js)
+        self.assertIn("a.href = url.href", js)  # 確かめた URL オブジェクトからだけ href を作る
+        self.assertNotIn("a.href = s.url", js)
+
+
 class ModeLabelsTest(unittest.TestCase):
     """画面が /presets から読む見出しの形が変わっていないこと."""
 

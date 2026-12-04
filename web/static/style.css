@@ -146,6 +146,9 @@ h2 { margin: 0; font-size: 13px; font-weight: 700; color: var(--accent); }
 .sources .n { min-width: 12px; font-weight: 700; }
 .sources .provider { font-weight: 700; }
 .sources .date { margin-left: 10px; }
+/* 出典のリンク: 下線で「押せる」ことを示す（文字色は本文と同じ）。押せる範囲を上下に広げる */
+.sources .src-link { color: inherit; text-decoration: underline; text-decoration-color: var(--placeholder); text-underline-offset: 3px; padding: 6px 0; }
+.sources .src-link:hover { color: var(--accent); text-decoration-color: currentColor; }
 .gray { color: var(--sub); }
 
 .again { margin-top: 56px; }
